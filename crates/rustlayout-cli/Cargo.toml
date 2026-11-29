@@ -1,0 +1,30 @@
+[package]
+name = "rustlayout-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Unified CLI binary for RustLayout (info, query, cache, render, diff, bench, view)"
+
+[[bin]]
+name = "rustlayout"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+png.workspace = true
+rustlayout-app.workspace = true
+rustlayout-core.workspace = true
+rustlayout-db.workspace = true
+rustlayout-gds.workspace = true
+rustlayout-render.workspace = true
+rustlayout-style.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

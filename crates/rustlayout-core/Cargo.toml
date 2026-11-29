@@ -1,0 +1,18 @@
+[package]
+name = "rustlayout-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "DBU-exact geometry primitives, transforms, camera math, layer keys, resource limits, and errors for RustLayout"
+
+[dependencies]
+bytemuck.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

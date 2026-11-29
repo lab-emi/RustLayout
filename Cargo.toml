@@ -1,0 +1,73 @@
+[workspace]
+members = [
+    "crates/rustlayout-core",
+    "crates/rustlayout-gds",
+    "crates/rustlayout-db",
+    "crates/rustlayout-style",
+    "crates/rustlayout-render",
+    "crates/rustlayout-app",
+    "crates/rustlayout-cli",
+    "crates/rustlayout-benchgen",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+authors = ["RustEDA contributors"]
+repository = "https://github.com/lab-emi/RustLayout"
+
+[workspace.dependencies]
+rustlayout-core = { path = "crates/rustlayout-core" }
+rustlayout-gds = { path = "crates/rustlayout-gds" }
+rustlayout-db = { path = "crates/rustlayout-db" }
+rustlayout-style = { path = "crates/rustlayout-style" }
+rustlayout-render = { path = "crates/rustlayout-render" }
+rustlayout-app = { path = "crates/rustlayout-app" }
+bytemuck = { version = "=1.25.2", features = ["derive"] }
+clap = { version = "=4.6.7", features = ["derive"] }
+egui = { version = "=0.37.0", features = ["default_fonts"] }
+egui-wgpu = "=0.37.0"
+egui-winit = "=0.37.0"
+egui_dock = "=0.22.0"
+egui_extras = "=0.37.0"
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+memmap2 = "=0.9.11"
+png = "=0.18.1"
+pollster = "=1.0.3"
+quick-xml = "=0.42.0"
+rayon = "=1.12.0"
+rfd = "=0.18.0"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.149", features = ["float_roundtrip"] }
+thiserror = "=2.0.18"
+wgpu = "=30.0.2"
+winit = "=0.30.13"
+xxhash-rust = { version = "=0.8.19", features = ["xxh3"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "warn"
+too_many_arguments = "allow"
+collapsible_if = "allow"
+needless_range_loop = "allow"
+
+[profile.release]
+debug = "line-tables-only"
+lto = "thin"
+codegen-units = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test]
+opt-level = 1

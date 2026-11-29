@@ -1,0 +1,28 @@
+[package]
+name = "rustlayout-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GUI-agnostic pure-Rust wgpu IC layout rendering engine with HLOD, GPU instancing, compute culling, VRAM LRU, and layer mask cache"
+
+[dependencies]
+bytemuck.workspace = true
+png.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+rustlayout-core.workspace = true
+rustlayout-db.workspace = true
+rustlayout-gds.workspace = true
+rustlayout-style.workspace = true
+serde.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+rustlayout-benchgen = { path = "../rustlayout-benchgen" }
+
+[lints]
+workspace = true

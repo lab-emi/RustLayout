@@ -1,0 +1,302 @@
+{
+  "schema": "rusteda.v1",
+  "campaign": "rustlayout-vs-klayout-head-to-head",
+  "host": {
+    "timestamp_utc": "2026-11-28T23:55:04+00:00",
+    "os": "Darwin 27.2.0 (arm64)",
+    "cpu": "Apple M6",
+    "logical_cores": 12,
+    "ram_gib": 32.0,
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "klayout": "KLayout 0.30.13",
+    "git_sha": "0509d6a"
+  },
+  "parse_and_memory": [
+    {
+      "name": "sky130_fd_sc_hd",
+      "file_mib": 4.0,
+      "cell_count": 446,
+      "rustlayout_parse_ms": 2.23,
+      "klayout_load_ms": 7.26,
+      "speedup_x": 3.26,
+      "rustlayout_rss_mib": 24.0,
+      "klayout_rss_mib": 348.3,
+      "rss_ratio_to_file": 5.988
+    },
+    {
+      "name": "ihp_sg13g2_stdcell",
+      "file_mib": 0.6,
+      "cell_count": 84,
+      "rustlayout_parse_ms": 0.43,
+      "klayout_load_ms": 1.22,
+      "speedup_x": 2.85,
+      "rustlayout_rss_mib": 10.4,
+      "klayout_rss_mib": 342.8,
+      "rss_ratio_to_file": 17.464
+    },
+    {
+      "name": "gf180mcu_fd_sc_mcu7t5v0",
+      "file_mib": 1.38,
+      "cell_count": 229,
+      "rustlayout_parse_ms": 1.1,
+      "klayout_load_ms": 2.46,
+      "speedup_x": 2.24,
+      "rustlayout_rss_mib": 15.3,
+      "klayout_rss_mib": 343.9,
+      "rss_ratio_to_file": 11.044
+    },
+    {
+      "name": "rustroad_combined",
+      "file_mib": 0.0,
+      "cell_count": 5,
+      "rustlayout_parse_ms": 0.12,
+      "klayout_load_ms": 0.17,
+      "speedup_x": 1.42,
+      "rustlayout_rss_mib": 8.6,
+      "klayout_rss_mib": 342.0,
+      "rss_ratio_to_file": 11586.128
+    },
+    {
+      "name": "soc_100mb",
+      "file_mib": 100.0,
+      "cell_count": 35,
+      "rustlayout_parse_ms": 17.49,
+      "klayout_load_ms": 104.3,
+      "speedup_x": 5.96,
+      "rustlayout_rss_mib": 167.4,
+      "klayout_rss_mib": 385.7,
+      "rss_ratio_to_file": 1.674
+    },
+    {
+      "name": "curvilinear_500mb",
+      "file_mib": 512.0,
+      "cell_count": 1,
+      "rustlayout_parse_ms": 148.83,
+      "klayout_load_ms": 1888.86,
+      "speedup_x": 12.69,
+      "rustlayout_rss_mib": 1248.8,
+      "klayout_rss_mib": 901.6,
+      "rss_ratio_to_file": 2.439
+    },
+    {
+      "name": "hier_sram_1gb",
+      "file_mib": 1024.0,
+      "cell_count": 71,
+      "rustlayout_parse_ms": 143.26,
+      "klayout_load_ms": 1137.39,
+      "speedup_x": 7.94,
+      "rustlayout_rss_mib": 604.5,
+      "klayout_rss_mib": 933.8,
+      "rss_ratio_to_file": 0.59
+    },
+    {
+      "name": "flat_fill_2gb",
+      "file_mib": 2048.0,
+      "cell_count": 1,
+      "rustlayout_parse_ms": 276.25,
+      "klayout_load_ms": 2438.02,
+      "speedup_x": 8.83,
+      "rustlayout_rss_mib": 1247.9,
+      "klayout_rss_mib": 1558.5,
+      "rss_ratio_to_file": 0.609
+    },
+    {
+      "name": "mega_5gb",
+      "file_mib": 5120.0,
+      "cell_count": 34,
+      "rustlayout_parse_ms": 1414.19,
+      "klayout_load_ms": 6523.98,
+      "speedup_x": 4.61,
+      "rustlayout_rss_mib": 2497.0,
+      "klayout_rss_mib": 3580.9,
+      "rss_ratio_to_file": 0.488
+    }
+  ],
+  "index_and_warm_cache": [
+    {
+      "name": "soc_100mb",
+      "gds_mib": 100.0,
+      "rlay_mib": 28.49,
+      "cold_index_ms": 51.96,
+      "write_rlay_ms": 3.98,
+      "warm_mmap_open_ms": 2.352,
+      "full_die_hlod_query_ms": 0.701,
+      "full_die_hlod_items": 47341,
+      "index_peak_rss_mib": 201.8,
+      "index_rss_ratio": 2.018
+    },
+    {
+      "name": "hier_sram_1gb",
+      "gds_mib": 1024.0,
+      "rlay_mib": 277.82,
+      "cold_index_ms": 378.93,
+      "write_rlay_ms": 23.9,
+      "warm_mmap_open_ms": 0.705,
+      "full_die_hlod_query_ms": 3.24,
+      "full_die_hlod_items": 232515,
+      "index_peak_rss_mib": 965.5,
+      "index_rss_ratio": 0.943
+    },
+    {
+      "name": "flat_fill_2gb",
+      "gds_mib": 2048.0,
+      "rlay_mib": 554.68,
+      "cold_index_ms": 962.23,
+      "write_rlay_ms": 121.34,
+      "warm_mmap_open_ms": 0.048,
+      "full_die_hlod_query_ms": 0.279,
+      "full_die_hlod_items": 25502,
+      "index_peak_rss_mib": 1864.7,
+      "index_rss_ratio": 0.911
+    },
+    {
+      "name": "mega_5gb",
+      "gds_mib": 5120.0,
+      "rlay_mib": 1386.8,
+      "cold_index_ms": 2452.11,
+      "write_rlay_ms": 211.66,
+      "warm_mmap_open_ms": 0.184,
+      "full_die_hlod_query_ms": 0.002,
+      "full_die_hlod_items": 7,
+      "index_peak_rss_mib": 3395.4,
+      "index_rss_ratio": 0.663
+    }
+  ],
+  "headless_4k_render": [
+    {
+      "name": "soc_100mb",
+      "resolution": "3840x2160",
+      "rustlayout_cold_secs": 0.112,
+      "rustlayout_warm_rlay_secs": 0.065,
+      "rustlayout_gpu_render_ms": 13.84,
+      "klayout_wall_secs": 1.981,
+      "cold_speedup_x": 17.76,
+      "warm_speedup_x": 30.28
+    },
+    {
+      "name": "flat_fill_2gb",
+      "resolution": "3840x2160",
+      "rustlayout_cold_secs": 0.814,
+      "rustlayout_warm_rlay_secs": 0.073,
+      "rustlayout_gpu_render_ms": 22.88,
+      "klayout_wall_secs": 7.355,
+      "cold_speedup_x": 9.03,
+      "warm_speedup_x": 101.24
+    }
+  ],
+  "gpu_retina_flythrough": [
+    {
+      "name": "flat_fill_2gb",
+      "adapter": "Apple M6",
+      "backend": "Metal",
+      "resolution": "3024x1964",
+      "frames": 600,
+      "p50_frame_ms": 2.82,
+      "p95_frame_ms": 8.37,
+      "p99_frame_ms": 11.68,
+      "max_frame_ms": 29.18,
+      "p50_toggle_ms": 1.53,
+      "peak_vram_mib": 137.0,
+      "max_vram_mib": 1024,
+      "vram_evictions": 0
+    },
+    {
+      "name": "hier_sram_1gb",
+      "adapter": "Apple M6",
+      "backend": "Metal",
+      "resolution": "3024x1964",
+      "frames": 600,
+      "p50_frame_ms": 2.5,
+      "p95_frame_ms": 8.56,
+      "p99_frame_ms": 11.61,
+      "max_frame_ms": 20.94,
+      "p50_toggle_ms": 1.64,
+      "peak_vram_mib": 73.0,
+      "max_vram_mib": 1024,
+      "vram_evictions": 0
+    },
+    {
+      "name": "curvilinear_500mb",
+      "adapter": "Apple M6",
+      "backend": "Metal",
+      "resolution": "3024x1964",
+      "frames": 300,
+      "p50_frame_ms": 16.22,
+      "p95_frame_ms": 66.65,
+      "p99_frame_ms": 78.56,
+      "max_frame_ms": 81.25,
+      "p50_toggle_ms": 0.57,
+      "peak_vram_mib": 891.7,
+      "max_vram_mib": 1024,
+      "vram_evictions": 0
+    },
+    {
+      "name": "mega_5gb",
+      "adapter": "Apple M6",
+      "backend": "Metal",
+      "resolution": "3024x1964",
+      "frames": 1000,
+      "p50_frame_ms": 1.25,
+      "p95_frame_ms": 1.93,
+      "p99_frame_ms": 2.5,
+      "max_frame_ms": 3.02,
+      "p50_toggle_ms": 0.37,
+      "peak_vram_mib": 1.0,
+      "max_vram_mib": 512,
+      "vram_evictions": 0
+    }
+  ],
+  "visual_parity_summary": {
+    "ok": true,
+    "fixtures": [
+      {
+        "fixture": "01_rects_and_boxes.gds",
+        "raw_iou": 0.99449,
+        "boundary_1px_iou": 1.0,
+        "interior_diff_gt1px": 0
+      },
+      {
+        "fixture": "02_polygons_and_keyholes.gds",
+        "raw_iou": 0.9974,
+        "boundary_1px_iou": 1.0,
+        "interior_diff_gt1px": 0
+      },
+      {
+        "fixture": "03_paths_all_types.gds",
+        "raw_iou": 0.98206,
+        "boundary_1px_iou": 1.0,
+        "interior_diff_gt1px": 0
+      },
+      {
+        "fixture": "04_hierarchy_d4_sref.gds",
+        "raw_iou": 0.97277,
+        "boundary_1px_iou": 1.0,
+        "interior_diff_gt1px": 0
+      },
+      {
+        "fixture": "05_aref_transforms.gds",
+        "raw_iou": 0.79653,
+        "boundary_1px_iou": 1.0,
+        "interior_diff_gt1px": 0
+      },
+      {
+        "fixture": "06_extreme_100mm_zoom",
+        "raw_iou": 1.0,
+        "boundary_1px_iou": 1.0,
+        "interior_diff_gt1px": 0
+      }
+    ]
+  },
+  "formats_and_xor_summary": {
+    "ok": true,
+    "formats_tested": 11,
+    "xor_1dbu_diff_pixels": 1710,
+    "xor_retina_bench": {
+      "file": "/Users/cgao/git/RustEDA/modules/RustLayout/bench-artifacts/soc_100mb.gds",
+      "p50_frame_ms": 14.9485,
+      "p95_frame_ms": 18.637999999999998,
+      "max_frame_ms": 19.943165999999998,
+      "fps_p50": 66.9
+    }
+  }
+}

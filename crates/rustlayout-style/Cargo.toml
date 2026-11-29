@@ -1,0 +1,18 @@
+[package]
+name = "rustlayout-style"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "KLayout .lyp XML layer properties parser, 32x32 GPU stipple catalog, and open-PDK style presets"
+
+[dependencies]
+quick-xml.workspace = true
+rustlayout-core.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true
