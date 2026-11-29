@@ -11,6 +11,9 @@ use egui_extras::{Column, TableBuilder};
 use rustlayout_core::{PointI64, RectI64};
 use rustlayout_db::PickShapeKind;
 use rustlayout_style::{PdkPreset, Rgba8};
+use rustrcx_formats::spice::ExtractionMode;
+use rustrcx_profile::Corner;
+use rustrcx_solver::SolverEngine;
 
 use crate::menu::{
     AppAction, cmd_prefix, draw_about_modal, draw_info_modal, draw_menu_bar, draw_shortcuts_modal,
@@ -30,11 +33,13 @@ pub enum DockTab {
     Hierarchy,
     /// Selected shape properties, rulers, bookmarks, and XOR diff jump-list.
     Inspector,
+    /// Interactive `RustRCX` parasitic extraction & coupling hotspot explorer.
+    Parasitics,
     /// Bird's-eye top-cell thumbnail navigator.
     Minimap,
 }
 
-/// Creates the default docked layout: Left (Hierarchy + Minimap), Center (Viewport), Right (Layers + Inspector).
+/// Creates the default docked layout: Left (Hierarchy + Minimap), Center (Viewport), Right (Layers + Inspector/Parasitics).
 #[must_use]
 pub fn default_dock_state() -> DockState<DockTab> {
     let mut dock = DockState::new(vec![DockTab::Viewport]);
@@ -42,7 +47,8 @@ pub fn default_dock_state() -> DockState<DockTab> {
     let [center, left] = surface.split_left(NodeIndex::root(), 0.19, vec![DockTab::Hierarchy]);
     let [_hier, _mini] = surface.split_below(left, 0.70, vec![DockTab::Minimap]);
     let [_center, right] = surface.split_right(center, 0.77, vec![DockTab::Layers]);
-    let [_layers, _insp] = surface.split_below(right, 0.60, vec![DockTab::Inspector]);
+    let [_layers, _insp] =
+        surface.split_below(right, 0.60, vec![DockTab::Inspector, DockTab::Parasitics]);
     dock
 }
 
@@ -471,6 +477,7 @@ impl TabViewer for WorkbenchTabViewer<'_> {
             DockTab::Layers => "Layers".into(),
             DockTab::Hierarchy => "Cell Hierarchy".into(),
             DockTab::Inspector => "Inspector".into(),
+            DockTab::Parasitics => "Parasitics".into(),
             DockTab::Minimap => "Minimap".into(),
         }
     }
@@ -485,6 +492,7 @@ impl TabViewer for WorkbenchTabViewer<'_> {
             DockTab::Layers => draw_layers_tab(ui, self.state, self.bridge),
             DockTab::Hierarchy => draw_hierarchy_tab(ui, self.state),
             DockTab::Inspector => draw_inspector_tab(ui, self.state),
+            DockTab::Parasitics => draw_parasitics_tab(ui, self.state),
             DockTab::Minimap => draw_minimap_tab(ui, self.state, self.bridge),
         }
     }
@@ -1735,5 +1743,253 @@ fn draw_goto_modal(ctx: &egui::Context, state: &mut WorkbenchState) {
         });
     if !open {
         state.goto_open = false;
+    }
+}
+
+fn draw_parasitics_tab(ui: &mut Ui, state: &mut WorkbenchState) {
+    let has_db = state.db.is_some();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("PDK:").strong().size(11.5));
+        egui::ComboBox::from_id_salt("pex-pdk")
+            .width(92.0)
+            .selected_text(state.pex_config.pdk.as_str())
+            .show_ui(ui, |ui| {
+                for pdk in ["auto", "sky130A", "ihp-sg13g2", "gf180mcuD"] {
+                    ui.selectable_value(&mut state.pex_config.pdk, pdk.to_owned(), pdk);
+                }
+            });
+
+        egui::ComboBox::from_id_salt("pex-corner")
+            .width(56.0)
+            .selected_text(state.pex_config.corner.as_str())
+            .show_ui(ui, |ui| {
+                for c in [Corner::Min, Corner::Nom, Corner::Max] {
+                    ui.selectable_value(&mut state.pex_config.corner, c, c.as_str());
+                }
+            });
+
+        egui::ComboBox::from_id_salt("pex-engine")
+            .width(86.0)
+            .selected_text(match state.pex_config.engine {
+                SolverEngine::Pex25d => "2.5D+FVM",
+                SolverEngine::Field3dFd => "3D-FD",
+                SolverEngine::Field3dBem => "3D-BEM",
+                SolverEngine::Hybrid => "Hybrid",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut state.pex_config.engine,
+                    SolverEngine::Pex25d,
+                    "2.5D+FVM",
+                );
+                ui.selectable_value(
+                    &mut state.pex_config.engine,
+                    SolverEngine::Field3dFd,
+                    "3D-FD",
+                );
+                ui.selectable_value(
+                    &mut state.pex_config.engine,
+                    SolverEngine::Field3dBem,
+                    "3D-BEM",
+                );
+                ui.selectable_value(&mut state.pex_config.engine, SolverEngine::Hybrid, "Hybrid");
+            });
+
+        egui::ComboBox::from_id_salt("pex-mode")
+            .width(52.0)
+            .selected_text(state.pex_config.mode.as_str())
+            .show_ui(ui, |ui| {
+                for m in [
+                    ExtractionMode::C,
+                    ExtractionMode::CC,
+                    ExtractionMode::R,
+                    ExtractionMode::RC,
+                    ExtractionMode::RCC,
+                ] {
+                    ui.selectable_value(&mut state.pex_config.mode, m, m.as_str());
+                }
+            });
+    });
+
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(has_db, egui::Button::new("Extract Top Cell"))
+            .clicked()
+        {
+            state.run_pex(false);
+        }
+        if ui
+            .add_enabled(has_db, egui::Button::new("Extract Viewport"))
+            .clicked()
+        {
+            state.run_pex(true);
+        }
+        if state.pex_output.is_some() && ui.button("Clear").clicked() {
+            state.pex_output = None;
+            state.pex_error = None;
+            state.cross_probe_highlights.clear();
+            state.viewport_dirty = true;
+        }
+    });
+
+    if let Some(ref err) = state.pex_error {
+        ui.label(RichText::new(err).color(SF_COPPER).size(11.5));
+    }
+
+    let mut focus_req: Option<([i64; 4], String, &'static str)> = None;
+
+    if let Some(ref out) = state.pex_output {
+        let ov = &out.overlay;
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} | {} | {:.1} ms",
+                    ov.pdk, ov.engine, out.elapsed_ms
+                ))
+                .monospace()
+                .size(11.0)
+                .color(SF_MINT),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "Nets: {}  Devs: {}  Cgnd: {:.2} fF  Ccc: {:.2} fF  R: {:.1} Ohm",
+                    ov.nets.len(),
+                    ov.device_count,
+                    ov.total_ground_ff,
+                    ov.total_coupling_ff,
+                    ov.total_resistance_ohm,
+                ))
+                .monospace()
+                .size(11.0),
+            );
+        });
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Filter:");
+            ui.text_edit_singleline(&mut state.pex_filter);
+        });
+
+        let filter_lc = state.pex_filter.trim().to_ascii_lowercase();
+        let net_names: std::collections::HashMap<u32, &str> = ov
+            .nets
+            .iter()
+            .map(|n| (n.net_id, n.name.as_str()))
+            .collect();
+
+        ui.label(
+            RichText::new("Extracted Nets (click to zoom)")
+                .strong()
+                .size(11.5),
+        );
+        egui::ScrollArea::vertical()
+            .id_salt("pex-nets-scroll")
+            .max_height(180.0)
+            .show(ui, |ui| {
+                TableBuilder::new(ui)
+                    .striped(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(Column::remainder().at_least(70.0))
+                    .column(Column::auto().at_least(52.0))
+                    .column(Column::auto().at_least(52.0))
+                    .column(Column::auto().at_least(52.0))
+                    .header(18.0, |mut hdr| {
+                        hdr.col(|ui| {
+                            ui.strong("Net");
+                        });
+                        hdr.col(|ui| {
+                            ui.strong("Cgnd");
+                        });
+                        hdr.col(|ui| {
+                            ui.strong("Ccc");
+                        });
+                        hdr.col(|ui| {
+                            ui.strong("R(Ohm)");
+                        });
+                    })
+                    .body(|mut body| {
+                        for n in &ov.nets {
+                            if !filter_lc.is_empty()
+                                && !n.name.to_ascii_lowercase().contains(&filter_lc)
+                            {
+                                continue;
+                            }
+                            body.row(18.0, |mut row| {
+                                row.col(|ui| {
+                                    if ui
+                                        .selectable_label(false, &n.name)
+                                        .on_hover_text("Click to highlight & zoom to net")
+                                        .clicked()
+                                    {
+                                        let bb = n.bbox;
+                                        focus_req = Some((
+                                            [bb.lx, bb.ly, bb.ux, bb.uy],
+                                            format!(
+                                                "NET {} (Ctot={:.2} fF, R={:.1} Ohm)",
+                                                n.name, n.total_ff, n.resistance_ohm
+                                            ),
+                                            "#3DD9B6",
+                                        ));
+                                    }
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(format!("{:.2}", n.ground_ff));
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(format!("{:.2}", n.coupling_ff));
+                                });
+                                row.col(|ui| {
+                                    ui.monospace(format!("{:.1}", n.resistance_ohm));
+                                });
+                            });
+                        }
+                    });
+            });
+
+        if !ov.hotspots.is_empty() {
+            ui.separator();
+            ui.label(
+                RichText::new("Top Coupling Hotspots (click to zoom)")
+                    .strong()
+                    .size(11.5),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("pex-hotspots-scroll")
+                .max_height(130.0)
+                .show(ui, |ui| {
+                    for hs in ov.hotspots.iter().take(24) {
+                        let na = net_names.get(&hs.net_a).copied().unwrap_or("?");
+                        let nb = net_names.get(&hs.net_b).copied().unwrap_or("?");
+                        let label = format!("{na} <-> {nb}  {:.3} fF", hs.cap_ff);
+                        if ui.selectable_label(false, &label).clicked() {
+                            let lx = hs.anchor_a[0].min(hs.anchor_b[0]) - 200;
+                            let ly = hs.anchor_a[1].min(hs.anchor_b[1]) - 200;
+                            let ux = hs.anchor_a[0].max(hs.anchor_b[0]) + 200;
+                            let uy = hs.anchor_a[1].max(hs.anchor_b[1]) + 200;
+                            focus_req = Some((
+                                [lx, ly, ux, uy],
+                                format!("CC {na} <-> {nb}: {:.3} fF", hs.cap_ff),
+                                "#E07A5F",
+                            ));
+                        }
+                    }
+                });
+        }
+    } else {
+        ui.separator();
+        ui.label(
+            RichText::new(
+                "Run RustRCX directly on the loaded GDSII/OASIS/.rlay cell (2.5D+FVM, 3D-FD, 3D-BEM, or Hybrid).",
+            )
+            .size(11.5)
+            .color(SF_SLATE),
+        );
+    }
+
+    if let Some((bbox, label, color)) = focus_req {
+        state.focus_pex_bbox(bbox, label, color);
     }
 }

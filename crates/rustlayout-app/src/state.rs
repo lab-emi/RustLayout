@@ -13,6 +13,7 @@ use rustlayout_style::{LayerStyleTable, PdkPreset, Rgba8};
 
 use crate::hierarchy::HierarchyModel;
 use crate::loader::{BackgroundLoader, FocusWatcher, LoadEvent, LoadTarget};
+use crate::pex::{PexRunConfig, PexRunOutput, run_layout_pex};
 use crate::tools::{
     ActiveTool, Bookmark, CrossProbeFocus, CrossProbeHighlight, DiffTile, Ruler, SnapPoint,
     ViewHistory, compute_diff_tiles, snap_point_in_db,
@@ -182,6 +183,14 @@ pub struct WorkbenchState {
     pub goto_span_um: String,
     /// Cross-probe highlights pushed via `--watch-focus`.
     pub cross_probe_highlights: Vec<CrossProbeHighlight>,
+    /// Active `RustRCX` parasitic extraction settings for the Parasitics dock panel.
+    pub pex_config: PexRunConfig,
+    /// Latest `RustRCX` parasitic extraction result (devices, nets, coupling hotspots).
+    pub pex_output: Option<PexRunOutput>,
+    /// Last `RustRCX` extraction error message, if any.
+    pub pex_error: Option<String>,
+    /// Filter query for the Parasitics net table.
+    pub pex_filter: String,
     /// Live status / loading banner text.
     pub status_message: String,
     /// True while a background loader thread is running.
@@ -288,6 +297,13 @@ impl WorkbenchState {
             goto_y_um: "0.0".to_owned(),
             goto_span_um: "50.0".to_owned(),
             cross_probe_highlights: Vec::new(),
+            pex_config: PexRunConfig {
+                preset_hint: cfg.preset,
+                ..PexRunConfig::default()
+            },
+            pex_output: None,
+            pex_error: None,
+            pex_filter: String::new(),
             status_message: "Ready — use File > Open Layout or drop a .gds / .oas / .rlay file"
                 .to_owned(),
             is_loading: false,
@@ -1022,6 +1038,59 @@ impl WorkbenchState {
         self.db
             .as_ref()
             .map_or(0.001, |db| db.units.micrometers_per_dbu())
+    }
+
+    /// Runs `RustRCX` parasitic extraction on the currently loaded top cell (or visible viewport).
+    pub fn run_pex(&mut self, viewport_only: bool) {
+        let (Some(db), Some(top_id)) = (self.db.as_ref(), self.top_cell) else {
+            self.pex_error = Some("No layout loaded".to_owned());
+            return;
+        };
+        let mut cfg = self.pex_config.clone();
+        cfg.preset_hint = self.preset;
+        cfg.region_dbu = if viewport_only {
+            let vp = self.camera.visible_world_rect();
+            if vp.is_empty() { None } else { Some(vp) }
+        } else {
+            None
+        };
+        match run_layout_pex(db, top_id, &cfg) {
+            Ok(out) => {
+                let ov = &out.overlay;
+                self.status_message = format!(
+                    "RustRCX ({}, {}) extracted {} nets, {} devices, C_gnd={:.2} fF, C_cc={:.2} fF, R={:.1} Ohm in {:.1} ms",
+                    out.pdk,
+                    out.engine,
+                    ov.nets.len(),
+                    ov.device_count,
+                    ov.total_ground_ff,
+                    ov.total_coupling_ff,
+                    ov.total_resistance_ohm,
+                    out.elapsed_ms,
+                );
+                self.pex_error = None;
+                self.pex_output = Some(out);
+            }
+            Err(err) => {
+                self.status_message = format!("RustRCX error: {err}");
+                self.pex_error = Some(err);
+            }
+        }
+    }
+
+    /// Highlights a parasitic net or coupling hotspot on the GPU viewport and zooms to it.
+    pub fn focus_pex_bbox(&mut self, bbox_dbu: [i64; 4], label: String, color: &str) {
+        let rect = RectI64::from_corners(bbox_dbu[0], bbox_dbu[1], bbox_dbu[2], bbox_dbu[3]);
+        self.cross_probe_highlights = vec![CrossProbeHighlight {
+            bbox_dbu,
+            label: label.clone(),
+            color: Some(color.to_owned()),
+        }];
+        if !rect.is_empty() {
+            self.zoom_to_rect(rect, 0.25);
+        }
+        self.status_message = format!("Focused parasitic: {label}");
+        self.viewport_dirty = true;
     }
 }
 

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use rustlayout_app::{LaunchConfig, run_viewer};
+use rustlayout_app::{LaunchConfig, PexRunConfig, run_layout_pex, run_viewer};
 use rustlayout_core::{CameraState, LayerKey, LayoutError, RectI64, ResourceLimits};
 use rustlayout_db::{
     BuildTimings, LayoutDb, PickHit, QueryBudget, QueryConfig, QueryStats, pick_box, query_viewport,
@@ -15,6 +15,9 @@ use rustlayout_db::{
 use rustlayout_gds::{ParseTimings, parse_gds_file};
 use rustlayout_render::{GpuContext, LayoutRenderer, RenderOptions, RenderStats, write_rgba_png};
 use rustlayout_style::{LayerStyleTable, PdkPreset, Rgba8};
+use rustrcx_formats::spice::{ExtractionMode, write_spice_subckt};
+use rustrcx_profile::Corner;
+use rustrcx_solver::{ReduceMode, SolverEngine};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -210,6 +213,50 @@ enum Command {
         /// Second PNG (e.g., KLayout reference render).
         b: PathBuf,
         /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Extract RC parasitics & devices directly from a `.gds`, `.gds.gz`, `.oas`, or `.rlay` layout via `RustRCX`.
+    Pex {
+        /// Path to the input `.gds`, `.gds.gz`, `.oas`, or `.rlay` layout.
+        file: PathBuf,
+        /// Optional top cell name override.
+        #[arg(long)]
+        top: Option<String>,
+        /// Target PDK (`auto`, `sky130A`, `ihp-sg13g2`, `gf180mcuD`).
+        #[arg(long, default_value = "auto")]
+        pdk: String,
+        /// Process corner (`min`, `nom`, `max`).
+        #[arg(long, default_value = "nom")]
+        corner: String,
+        /// Extraction solver engine (`2.5d`, `3d-fd`, `3d-bem`, `hybrid`).
+        #[arg(long, default_value = "2.5d")]
+        engine: String,
+        /// Extraction mode (`c`, `cc`, `r`, `rc`, `rcc`).
+        #[arg(long, default_value = "rcc")]
+        mode: String,
+        /// Optional RC reduction (`none`, `floating`, `ticer`).
+        #[arg(long, default_value = "none")]
+        reduce: String,
+        /// TICER time-constant threshold in ps.
+        #[arg(long, default_value_t = 1.0)]
+        ticer_tau_ps: f64,
+        /// Optional clipping bbox in DBU `x0,y0,x1,y1`.
+        #[arg(long, allow_hyphen_values = true)]
+        bbox: Option<String>,
+        /// Substrate net name for SPICE output.
+        #[arg(long, default_value = "gnd")]
+        substrate: String,
+        /// Optional output SPICE netlist path.
+        #[arg(long)]
+        out_spice: Option<PathBuf>,
+        /// Optional output IEEE 1481 SPEF path.
+        #[arg(long)]
+        out_spef: Option<PathBuf>,
+        /// Optional output `rustrcx.overlay.v1` JSON path.
+        #[arg(long)]
+        out_overlay: Option<PathBuf>,
+        /// Emit structured JSON summary to stdout.
         #[arg(long)]
         json: bool,
     },
@@ -1290,6 +1337,104 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         report.union,
                         report.fg_a,
                         report.fg_b,
+                    );
+                }
+            }
+        }
+        Command::Pex {
+            file,
+            top,
+            pdk,
+            corner,
+            engine,
+            mode,
+            reduce,
+            ticer_tau_ps,
+            bbox,
+            substrate,
+            out_spice,
+            out_spef,
+            out_overlay,
+            json,
+        } => {
+            let corner_val = Corner::parse(&corner)
+                .ok_or_else(|| format!("unknown corner '{corner}' (expected min, nom, max)"))?;
+            let engine_val = SolverEngine::parse(&engine).ok_or_else(|| {
+                format!("unknown engine '{engine}' (expected 2.5d, 3d-fd, 3d-bem, hybrid)")
+            })?;
+            let mode_val = ExtractionMode::parse(&mode)
+                .ok_or_else(|| format!("unknown mode '{mode}' (expected c, cc, r, rc, rcc)"))?;
+            let reduce_val = match reduce.to_ascii_lowercase().as_str() {
+                "none" => ReduceMode::None,
+                "floating" => ReduceMode::Floating,
+                "ticer" => ReduceMode::Ticer {
+                    tau_s: ticer_tau_ps * 1.0e-12,
+                },
+                _ => {
+                    return Err(format!(
+                        "unknown reduction '{reduce}' (expected none, floating, ticer)"
+                    )
+                    .into());
+                }
+            };
+            let region_dbu = bbox.as_deref().map(parse_bbox_str).transpose()?;
+            let db = LayoutDb::open(&file, &ResourceLimits::standard())?;
+            let top_cell = if let Some(ref name) = top {
+                *db.cell_by_name
+                    .get(name)
+                    .ok_or_else(|| format!("cell '{name}' not found in {}", file.display()))?
+            } else {
+                db.top_cells
+                    .first()
+                    .copied()
+                    .ok_or_else(|| format!("no cells found in {}", file.display()))?
+            };
+            let cfg = PexRunConfig {
+                pdk,
+                corner: corner_val,
+                engine: engine_val,
+                mode: mode_val,
+                reduction: reduce_val,
+                region_dbu,
+                substrate_net: substrate.clone(),
+                preset_hint: PdkPreset::Auto,
+            };
+            let out = run_layout_pex(&db, top_cell, &cfg)?;
+            if let Some(ref p) = out_spice {
+                let subckt = out.extraction.to_spice_subckt(&substrate);
+                let mut f = File::create(p)?;
+                write_spice_subckt(&subckt, &mut f)?;
+            }
+            if let Some(ref p) = out_spef {
+                let mut f = File::create(p)?;
+                out.extraction.write_spef(&mut f)?;
+            }
+            if let Some(ref p) = out_overlay {
+                let text = serde_json::to_string_pretty(&out.overlay)?;
+                std::fs::write(p, text)?;
+            }
+            if json {
+                let text = serde_json::to_string_pretty(&out.overlay)?;
+                #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
+                {
+                    println!("{text}");
+                }
+            } else {
+                let ov = &out.overlay;
+                #[expect(clippy::print_stdout, reason = "CLI human summary output")]
+                {
+                    println!(
+                        "PEX {} ({}, {}, {}) | nets={} devices={} C_gnd={:.3} fF C_cc={:.3} fF R={:.2} Ohm | {:.2} ms",
+                        ov.cell,
+                        ov.pdk,
+                        ov.corner,
+                        ov.engine,
+                        ov.nets.len(),
+                        ov.device_count,
+                        ov.total_ground_ff,
+                        ov.total_coupling_ff,
+                        ov.total_resistance_ohm,
+                        out.elapsed_ms,
                     );
                 }
             }

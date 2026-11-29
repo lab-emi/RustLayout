@@ -76,7 +76,7 @@ pub fn toggle_dock_tab(dock_state: &mut DockState<DockTab>, tab: DockTab) {
             DockTab::Hierarchy | DockTab::Minimap => {
                 surface.split_left(vp_node, 0.20, vec![tab]);
             }
-            DockTab::Layers | DockTab::Inspector => {
+            DockTab::Layers | DockTab::Inspector | DockTab::Parasitics => {
                 surface.split_right(vp_node, 0.78, vec![tab]);
             }
             DockTab::Viewport => {}
@@ -579,6 +579,7 @@ fn draw_window_menu(ui: &mut Ui, state: &mut WorkbenchState, dock_state: &mut Do
             (DockTab::Hierarchy, "Cell Hierarchy"),
             (DockTab::Layers, "Layers"),
             (DockTab::Inspector, "Inspector"),
+            (DockTab::Parasitics, "Parasitics (RustRCX)"),
             (DockTab::Minimap, "Minimap"),
         ] {
             let mut shown = dock_state.find_tab(&tab).is_some();

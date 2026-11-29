@@ -27,6 +27,12 @@ rustlayout-db = { path = "crates/rustlayout-db" }
 rustlayout-style = { path = "crates/rustlayout-style" }
 rustlayout-render = { path = "crates/rustlayout-render" }
 rustlayout-app = { path = "crates/rustlayout-app" }
+# Shared RustRCX parasitic extraction submodule pinned to exact published commit.
+rustrcx-core = { git = "https://github.com/lab-emi/RustRCX.git", rev = "1fcbe1f2566baad509b0239cdc036deaac734eda" }
+rustrcx-profile = { git = "https://github.com/lab-emi/RustRCX.git", rev = "1fcbe1f2566baad509b0239cdc036deaac734eda" }
+rustrcx-formats = { git = "https://github.com/lab-emi/RustRCX.git", rev = "1fcbe1f2566baad509b0239cdc036deaac734eda" }
+rustrcx-gds = { git = "https://github.com/lab-emi/RustRCX.git", rev = "1fcbe1f2566baad509b0239cdc036deaac734eda" }
+rustrcx-solver = { git = "https://github.com/lab-emi/RustRCX.git", rev = "1fcbe1f2566baad509b0239cdc036deaac734eda" }
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 clap = { version = "=4.6.7", features = ["derive"] }
 egui = { version = "=0.37.0", features = ["default_fonts"] }
