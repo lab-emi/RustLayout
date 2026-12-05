@@ -9,13 +9,17 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use rustlayout_app::{LaunchConfig, PexRunConfig, run_layout_pex, run_viewer};
-use rustlayout_core::{CameraState, LayerKey, LayoutError, RectI64, ResourceLimits};
+use rustlayout_core::{
+    CameraState, LayerKey, LayoutError, LayoutOverlay, OverlayLimits, RectI64, ResourceLimits,
+};
 use rustlayout_db::{
     BuildTimings, CellDb, ExactXorReport, LayoutDb, PickHit, QueryBudget, QueryConfig, QueryStats,
     XorConfig, XorError, XorLimits, exact_xor, pick_box, query_viewport,
 };
 use rustlayout_gds::{ParseTimings, parse_gds_file};
-use rustlayout_render::{GpuContext, LayoutRenderer, RenderOptions, RenderStats, write_rgba_png};
+use rustlayout_render::{
+    GpuContext, LayoutRenderer, OverlayStats, RenderOptions, RenderStats, write_rgba_png,
+};
 use rustlayout_style::{LayerStyleTable, PdkPreset, Rgba8};
 use rustrcx_formats::spice::{ExtractionMode, write_spice_subckt};
 use rustrcx_profile::Corner;
@@ -111,6 +115,9 @@ enum Command {
         /// Output PNG path.
         #[arg(long)]
         out: PathBuf,
+        /// Apply a `rustlayout.overlay.v1` JSON file (repeatable).
+        #[arg(long, value_name = "PATH")]
+        overlay: Vec<PathBuf>,
         /// Optional KLayout `.lyp` layer properties file.
         #[arg(long)]
         lyp: Option<PathBuf>,
@@ -281,6 +288,9 @@ enum Command {
     View {
         /// Optional primary `.gds`, `.gds.gz`, `.oas`, or `.rlay` file to open immediately.
         file: Option<PathBuf>,
+        /// Apply a `rustlayout.overlay.v1` JSON file (repeatable).
+        #[arg(long, value_name = "PATH")]
+        overlay: Vec<PathBuf>,
         /// Optional KLayout `.lyp` layer properties file.
         #[arg(long)]
         lyp: Option<PathBuf>,
@@ -412,6 +422,8 @@ struct RenderReport {
     bbox_dbu: [i64; 4],
     load_ms: f64,
     render_stats: RenderStats,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    overlay: Option<OverlayStats>,
     total_ms: f64,
 }
 
@@ -1027,6 +1039,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Render {
             file,
             out,
+            overlay,
             lyp,
             preset,
             top,
@@ -1042,6 +1055,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             json,
         } => {
             let t_all = Instant::now();
+            let overlays = LayoutOverlay::load_files(&overlay, &OverlayLimits::default())?;
             let db = LayoutDb::open(&file, &ResourceLimits::standard())?;
             let top_cell = if let Some(ref name) = top {
                 let id = db
@@ -1087,8 +1101,15 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 enable_layer_cache: false,
                 ..RenderOptions::exact_headless()
             };
-            let render_stats =
-                renderer.render_to_png(&db, top_cell.id, &cam, &styles, opts, &out)?;
+            let (render_stats, overlay_stats) = renderer.render_to_png_with_overlay(
+                &db,
+                top_cell.id,
+                &cam,
+                &styles,
+                opts,
+                &overlays,
+                &out,
+            )?;
 
             let report = RenderReport {
                 schema: "rusteda.v1",
@@ -1101,6 +1122,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 bbox_dbu: view_box.to_array().unwrap_or([0, 0, 0, 0]),
                 load_ms: db.timings.total_ms,
                 render_stats,
+                overlay: (!overlays.is_empty()).then_some(overlay_stats),
                 total_ms: t_all.elapsed().as_secs_f64() * 1000.0,
             };
             if json {
@@ -1600,6 +1622,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::View {
             file,
+            overlay,
             lyp,
             preset,
             top,
@@ -1610,6 +1633,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         } => {
             let cfg = LaunchConfig {
                 file,
+                overlays: LayoutOverlay::load_files(&overlay, &OverlayLimits::default())?,
                 lyp,
                 preset: preset.into(),
                 top_cell: top,

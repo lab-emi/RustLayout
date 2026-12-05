@@ -87,6 +87,10 @@ pub enum LayoutError {
     #[error("style error: {0}")]
     Style(String),
 
+    /// Invalid or incompatible RustLayout visual overlay.
+    #[error("overlay error: {0}")]
+    Overlay(String),
+
     /// Requested cell was not found in the loaded layout.
     #[error("cell not found: '{0}'")]
     CellNotFound(String),

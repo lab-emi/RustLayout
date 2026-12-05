@@ -8,8 +8,9 @@ use egui::{
 };
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use egui_extras::{Column, TableBuilder};
-use rustlayout_core::{PointI64, RectI64};
+use rustlayout_core::{CameraState, PointI64, RectI64};
 use rustlayout_db::PickShapeKind;
+use rustlayout_render::paint_overlays;
 use rustlayout_style::{PdkPreset, Rgba8};
 use rustrcx_formats::spice::ExtractionMode;
 use rustrcx_profile::Corner;
@@ -59,6 +60,8 @@ pub struct ViewportBridge {
     pub viewport_tex_id: Option<TextureId>,
     /// Physical pixel size of the currently rendered viewport texture.
     pub viewport_tex_size: [u32; 2],
+    /// Camera used for the currently rendered viewport texture.
+    pub viewport_camera: Option<CameraState>,
     /// Desired physical pixel size requested by the central viewport widget this frame.
     pub desired_viewport_px: [u32; 2],
     /// Registered `egui::TextureId` for the `256x256` minimap thumbnail.
@@ -524,6 +527,29 @@ fn draw_viewport_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewp
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
+        if let Some(camera) = bridge
+            .viewport_camera
+            .as_ref()
+            .filter(|_| !state.overlays.is_empty())
+        {
+            let px_to_points = Vec2::new(
+                rect.width() / camera.viewport_width as f32,
+                rect.height() / camera.viewport_height as f32,
+            );
+            let to_pos = |x: u32, y: u32| {
+                rect.min + Vec2::new(x as f32 * px_to_points.x, y as f32 * px_to_points.y)
+            };
+            let mut mesh = egui::Mesh::default();
+            paint_overlays(camera, &state.overlays, |[x0, y0, x1, y1], [r, g, b, a]| {
+                mesh.add_colored_rect(
+                    Rect::from_min_max(to_pos(x0, y0), to_pos(x1, y1)),
+                    Color32::from_rgba_unmultiplied(r, g, b, a),
+                );
+            });
+            if !mesh.is_empty() {
+                painter.add(egui::Shape::mesh(mesh));
+            }
+        }
     }
 
     let pos_to_phys = |p: Pos2| -> (f64, f64) {
@@ -1530,7 +1556,7 @@ fn draw_minimap_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &ViewportBr
         return;
     }
 
-    let mini_cam = rustlayout_core::CameraState::fit_rect(
+    let mini_cam = CameraState::fit_rect(
         top_box,
         rect.width().max(1.0) as u32,
         rect.height().max(1.0) as u32,

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustlayout_core::{CameraState, LayerKey, PointI64, RectI64, ResourceLimits};
+use rustlayout_core::{CameraState, LayerKey, LayoutOverlay, PointI64, RectI64, ResourceLimits};
 use rustlayout_db::{LayoutDb, PickHit, pick_box, pick_point};
 use rustlayout_gds::CellId;
 use rustlayout_render::{RenderOptions, RenderStats};
@@ -24,6 +24,8 @@ use crate::tools::{
 pub struct LaunchConfig {
     /// Optional primary `.gds` / `.gds.gz` / `.oas` / `.rlay` file to open immediately.
     pub file: Option<PathBuf>,
+    /// Validated analysis overlays for the initial layout.
+    pub overlays: Vec<LayoutOverlay>,
     /// Optional KLayout `.lyp` layer properties file.
     pub lyp: Option<PathBuf>,
     /// Optional PDK style preset (`Auto` by default).
@@ -46,6 +48,7 @@ impl Default for LaunchConfig {
     fn default() -> Self {
         Self {
             file: None,
+            overlays: Vec::new(),
             lyp: None,
             preset: PdkPreset::Auto,
             top_cell: None,
@@ -81,6 +84,8 @@ const MAX_RECENT_FILES: usize = 10;
 pub struct WorkbenchState {
     /// Active primary spatial database (`None` while loading or empty).
     pub db: Option<Arc<LayoutDb>>,
+    /// Analysis overlays on the active layout's DBU grid.
+    pub overlays: Vec<LayoutOverlay>,
     /// Path of the active primary layout.
     pub primary_path: Option<PathBuf>,
     /// Active diff reference database (`--diff`).
@@ -246,6 +251,7 @@ impl WorkbenchState {
 
         let mut st = Self {
             db: None,
+            overlays: cfg.overlays,
             primary_path: cfg.file.clone(),
             diff_db: None,
             diff_path: cfg.diff_file.clone(),
@@ -452,6 +458,22 @@ impl WorkbenchState {
 
     /// Attaches a loaded primary [`LayoutDb`] and fits camera to top cell.
     pub fn attach_primary_db(&mut self, db: Arc<LayoutDb>, path: PathBuf, elapsed_ms: f64) {
+        if self
+            .primary_path
+            .as_ref()
+            .is_some_and(|active| active != &path)
+        {
+            self.overlays.clear();
+        }
+        let mut overlay_error = None;
+        self.overlays
+            .retain(|overlay| match overlay.validate_layout_units(db.units) {
+                Ok(()) => true,
+                Err(error) => {
+                    overlay_error.get_or_insert(error);
+                    false
+                }
+            });
         self.styles.ensure_layers(&db.layers);
         let requested_top = self.requested_top_name.take();
         let top_id = requested_top
@@ -480,6 +502,9 @@ impl WorkbenchState {
                 .and_then(|s| s.to_str())
                 .unwrap_or("layout")
         );
+        if let Some(error) = overlay_error {
+            self.status_message.push_str(&format!(" | {error}"));
+        }
     }
 
     /// Attaches a loaded secondary [`LayoutDb`] for real-time GPU Visual XOR Diff.
@@ -514,6 +539,7 @@ impl WorkbenchState {
     /// Unloads the active primary layout and resets selection/hierarchy cleanly.
     pub fn close_primary_layout(&mut self) {
         self.db = None;
+        self.overlays.clear();
         self.primary_path = None;
         self.top_cell = None;
         self.requested_top_name = None;

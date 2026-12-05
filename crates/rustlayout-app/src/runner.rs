@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use egui::TextureId;
 use egui_dock::DockState;
 use rustlayout_core::{CameraState, LayoutError, Result};
-use rustlayout_render::{GpuContext, LayoutRenderer, RenderOptions, write_rgba_png};
+use rustlayout_render::{
+    GpuContext, LayoutRenderer, RenderOptions, composite_overlays_rgba, write_rgba_png,
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
@@ -257,6 +259,7 @@ impl GpuWindowState {
                 (self.surface_config.height * 4 / 5).max(1),
             ]
         };
+        state.resize_viewport(vp_w, vp_h);
 
         let vp_tex_id = Self::ensure_offscreen(
             &self.device,
@@ -271,10 +274,12 @@ impl GpuWindowState {
         } else {
             bridge.viewport_tex_id = None;
             bridge.minimap_tex_id = None;
+            bridge.viewport_camera = None;
         }
         bridge.viewport_tex_size = [vp_w, vp_h];
 
         if state.viewport_dirty {
+            bridge.viewport_camera = None;
             if let (Some(db), Some(top_id), Some(target)) = (
                 state.db.as_ref(),
                 state.top_cell,
@@ -323,6 +328,7 @@ impl GpuWindowState {
                     )
                 };
                 if let Ok(stats) = res {
+                    bridge.viewport_camera = Some(state.camera);
                     state.last_render_stats = stats;
                     let inst_fps = 1000.0 / stats.timings.total_ms.max(0.5);
                     if state.smoothed_fps <= 0.1 {
@@ -540,32 +546,32 @@ impl WorkbenchApp {
 
         let t0 = Instant::now();
         let cam = self.state.camera;
-        let res = if self.state.diff_enabled {
-            if let Some(ref diff_db) = self.state.diff_db {
-                let top_b = diff_db
-                    .primary_top_cell()
-                    .map_or(rustlayout_gds::CellId(0), |c| c.id);
-                gpu.layout_renderer
-                    .render_xor_diff_to_rgba(
-                        db,
-                        top_id,
-                        diff_db,
-                        top_b,
-                        &cam,
-                        &self.state.styles,
-                        opts,
-                    )
-                    .and_then(|(rgba, _, _)| {
-                        write_rgba_png(out_path, cam.viewport_width, cam.viewport_height, &rgba)
-                    })
-            } else {
-                gpu.layout_renderer
-                    .render_to_png(db, top_id, &cam, &self.state.styles, opts, out_path)
-                    .map(|_| ())
-            }
+        let res = if let Some(diff_db) = self
+            .state
+            .diff_db
+            .as_ref()
+            .filter(|_| self.state.diff_enabled)
+        {
+            let top_b = diff_db
+                .primary_top_cell()
+                .map_or(rustlayout_gds::CellId(0), |c| c.id);
+            gpu.layout_renderer
+                .render_xor_diff_to_rgba(db, top_id, diff_db, top_b, &cam, &self.state.styles, opts)
+                .and_then(|(mut rgba, _, _)| {
+                    composite_overlays_rgba(&mut rgba, &cam, &self.state.overlays)?;
+                    write_rgba_png(out_path, cam.viewport_width, cam.viewport_height, &rgba)
+                })
         } else {
             gpu.layout_renderer
-                .render_to_png(db, top_id, &cam, &self.state.styles, opts, out_path)
+                .render_to_png_with_overlay(
+                    db,
+                    top_id,
+                    &cam,
+                    &self.state.styles,
+                    opts,
+                    &self.state.overlays,
+                    out_path,
+                )
                 .map(|_| ())
         };
 

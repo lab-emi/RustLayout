@@ -140,6 +140,21 @@ impl CameraState {
         )
     }
 
+    /// Projects integer DBU to pixel coordinates, subtracting the camera anchor before
+    /// converting to floating point so adjacent DBU remain distinct at high coordinates.
+    #[must_use]
+    pub fn world_dbu_to_screen(self, point: PointI64) -> (f64, f64) {
+        let relative = |coordinate: i64, center: f64| {
+            let anchor = center.floor();
+            let local = i128::from(coordinate).saturating_sub(anchor as i128);
+            (local as f64 - (center - anchor)) / self.dbu_per_pixel
+        };
+        (
+            0.5 * f64::from(self.viewport_width) + relative(point.x, self.center_x),
+            0.5 * f64::from(self.viewport_height) - relative(point.y, self.center_y),
+        )
+    }
+
     /// Zooms by `factor` (`< 1.0` zooms in, `> 1.0` zooms out) keeping the world point under
     /// screen pixel `(cursor_px, cursor_py)` stationary.
     pub fn zoom_at_pixel(&mut self, cursor_px: f64, cursor_py: f64, factor: f64) {
@@ -185,6 +200,20 @@ mod tests {
         assert!((ndc_max[1] - 1.0).abs() < 1e-6);
         assert!(ndc_mid[0].abs() < 1e-6);
         assert!(ndc_mid[1].abs() < 1e-6);
+    }
+
+    #[test]
+    fn integer_projection_preserves_adjacent_dbu_above_f64_integer_precision() {
+        let origin = 1_i64 << 56;
+        let cam = CameraState::new(origin as f64, -origin as f64, 0.25, 100, 100);
+        assert_eq!(
+            cam.world_dbu_to_screen(PointI64::new(origin, -origin)),
+            (50.0, 50.0)
+        );
+        assert_eq!(
+            cam.world_dbu_to_screen(PointI64::new(origin + 1, -origin - 1)),
+            (54.0, 54.0)
+        );
     }
 
     #[test]

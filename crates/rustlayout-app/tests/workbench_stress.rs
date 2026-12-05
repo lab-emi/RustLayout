@@ -13,7 +13,10 @@ use rustlayout_app::{
     ViewportBridge, WorkbenchState, compute_diff_tiles, default_dock_state, draw_workbench_ui,
     snap_point_in_db, toggle_dock_tab,
 };
-use rustlayout_core::{LayerKey, LayoutUnits, PointI32, PointI64, RectI32, ResourceLimits};
+use rustlayout_core::{
+    CameraState, LayerKey, LayoutOverlay, LayoutUnits, MarkerSeverity, OverlayLimits, PointI32,
+    PointI64, RectI32, ResourceLimits,
+};
 use rustlayout_db::LayoutDb;
 
 fn make_100k_cell_db() -> Arc<LayoutDb> {
@@ -43,6 +46,77 @@ fn make_100k_cell_db() -> Arc<LayoutDb> {
         ..ResourceLimits::standard()
     };
     Arc::new(LayoutDb::from_gds_bytes(&buf, &limits).expect("parse 100k cells"))
+}
+
+#[test]
+fn viewport_overlay_uses_the_rendered_texture_camera() {
+    let overlay = LayoutOverlay::from_json(
+        br#"{
+            "schema": "rustlayout.overlay.v1", "kind": "drc", "title": "DRC", "dbu_per_micron": 1000,
+            "markers": [{"bbox_dbu": [10, -20, 10, -20], "severity": "info",
+                         "category": "spacing", "label": "Point marker"}]
+        }"#,
+        &OverlayLimits::default(),
+    )
+    .unwrap();
+    let mut state = WorkbenchState::new(LaunchConfig {
+        overlays: vec![overlay],
+        ..LaunchConfig::default()
+    });
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/canonical/01_rects_and_boxes.gds");
+    let db = LayoutDb::open(&fixture, &ResourceLimits::standard()).unwrap();
+    state.attach_primary_db(Arc::new(db), fixture, 0.0);
+    state.show_grid = false;
+    state.camera.center_x = 1_000_000.0;
+
+    let tex_id = egui::TextureId::User(42);
+    let mut bridge = ViewportBridge {
+        viewport_tex_id: Some(tex_id),
+        viewport_camera: Some(CameraState::new(0.0, 0.0, 1.0, 300, 200)),
+        ..ViewportBridge::default()
+    };
+    let ctx = egui::Context::default();
+    let mut dock = default_dock_state();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1512.0, 982.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        draw_workbench_ui(ui, &mut state, &mut dock, &mut bridge);
+    });
+    output.textures_delta.clear();
+
+    let meshes = || {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            })
+    };
+    let viewport = meshes()
+        .find(|mesh| mesh.texture_id == tex_id)
+        .unwrap()
+        .calc_bounds();
+    let [red, green, blue, _] = MarkerSeverity::Info.rgba();
+    let color = egui::Color32::from_rgb(red, green, blue);
+    let marker = meshes()
+        .find(|mesh| mesh.vertices.len() == 16 && mesh.vertices.iter().all(|v| v.color == color))
+        .unwrap()
+        .calc_bounds();
+    let to_pos = |x: f32, y: f32| {
+        viewport.min + egui::vec2(x / 300.0 * viewport.width(), y / 200.0 * viewport.height())
+    };
+    assert!(marker.min.distance(to_pos(159.0, 119.0)) < 0.001);
+    assert!(marker.max.distance(to_pos(162.0, 122.0)) < 0.001);
+
+    state.close_primary_layout();
+    assert!(state.overlays.is_empty());
 }
 
 #[test]

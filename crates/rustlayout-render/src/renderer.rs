@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable};
-use rustlayout_core::{Affine2D, CameraState, LayerKey, LayoutError, PointI64, RectI64, Result};
+use rustlayout_core::{
+    Affine2D, CameraState, LayerKey, LayoutError, LayoutOverlay, PointI64, RectI64, Result,
+};
 use rustlayout_db::{DrawItem, LayoutDb, QueryBudget, QueryConfig, query_viewport};
 use rustlayout_gds::CellId;
 use rustlayout_style::{LayerStyleTable, Rgba8};
@@ -18,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::GpuContext;
 use crate::layer_cache::{CacheAction, LayerMaskCache, MaskCacheKey};
+use crate::overlay::{OverlayStats, composite_overlays_rgba};
 use crate::shaders::{
     COMPOSITE_WGSL, CULL_COMPUTE_WGSL, EDGE_MASK_WGSL, HLOD_MASK_WGSL, POLY_MASK_WGSL,
     RECT_MASK_WGSL, XOR_DIFF_WGSL,
@@ -1864,14 +1867,43 @@ impl LayoutRenderer {
         options: RenderOptions,
         out_path: &Path,
     ) -> Result<RenderStats> {
-        let (rgba, stats) = self.render_to_rgba(db, root_cell, camera, styles, options)?;
+        self.render_to_png_with_overlay(db, root_cell, camera, styles, options, &[], out_path)
+            .map(|(stats, _)| stats)
+    }
+
+    /// Renders the layout and composites ordered overlays into the exported PNG.
+    ///
+    /// # Errors
+    /// Returns an error if an overlay uses a different DBU grid, or rendering or PNG export fails.
+    pub fn render_to_png_with_overlay(
+        &mut self,
+        db: &LayoutDb,
+        root_cell: CellId,
+        camera: &CameraState,
+        styles: &LayerStyleTable,
+        options: RenderOptions,
+        overlays: &[LayoutOverlay],
+        out_path: &Path,
+    ) -> Result<(RenderStats, OverlayStats)> {
+        for overlay in overlays {
+            overlay.validate_layout_units(db.units)?;
+        }
+        let (mut rgba, mut stats) = self.render_to_rgba(db, root_cell, camera, styles, options)?;
+        let overlay_stats = if overlays.is_empty() {
+            OverlayStats::default()
+        } else {
+            let start = Instant::now();
+            let result = composite_overlays_rgba(&mut rgba, camera, overlays)?;
+            stats.timings.total_ms += start.elapsed().as_secs_f64() * 1000.0;
+            result
+        };
         write_rgba_png(
             out_path,
             camera.viewport_width,
             camera.viewport_height,
             &rgba,
         )?;
-        Ok(stats)
+        Ok((stats, overlay_stats))
     }
 
     /// Renders a real-time GPU Visual XOR Diff between `db_a` and `db_b` into `target_view`.
