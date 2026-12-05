@@ -10,8 +10,8 @@ use std::time::Instant;
 use flate2::read::GzDecoder;
 use rayon::prelude::*;
 use rustlayout_core::{
-    Affine2D, LayerKey, LayoutError, PointI32, PointI64, RectI32, ResourceLimits, Result,
-    decode_ibm_real8,
+    Affine2D, LayerKey, LayoutError, Linear2D, PointI32, PointI64, RectI32, ResourceLimits, Result,
+    TransformD4, decode_ibm_real8,
 };
 
 use crate::geometry::{detect_axis_aligned_rect, path_bbox};
@@ -500,8 +500,8 @@ fn decode_chunk(
     let mut endextn: i32 = 0;
     let mut presentation: u16 = 0;
     let mut strans: u16 = 0;
-    let mut mag: f64 = 1.0;
-    let mut angle: f64 = 0.0;
+    let mut mag = IBM_ONE;
+    let mut angle = [0; 8];
     let mut cols: u16 = 1;
     let mut rows: u16 = 1;
     let mut sname = String::new();
@@ -577,8 +577,8 @@ fn decode_chunk(
             op::SREF => {
                 kind = ElemKind::Sref;
                 strans = 0;
-                mag = 1.0;
-                angle = 0.0;
+                mag = IBM_ONE;
+                angle = [0; 8];
                 sname.clear();
                 xy_scratch.clear();
                 cur_props.clear();
@@ -587,8 +587,8 @@ fn decode_chunk(
             op::AREF => {
                 kind = ElemKind::Aref;
                 strans = 0;
-                mag = 1.0;
-                angle = 0.0;
+                mag = IBM_ONE;
+                angle = [0; 8];
                 cols = 1;
                 rows = 1;
                 sname.clear();
@@ -602,8 +602,8 @@ fn decode_chunk(
                 datatype = 0;
                 presentation = 0;
                 strans = 0;
-                mag = 1.0;
-                angle = 0.0;
+                mag = IBM_ONE;
+                angle = [0; 8];
                 text_str.clear();
                 xy_scratch.clear();
                 cur_props.clear();
@@ -639,7 +639,8 @@ fn decode_chunk(
                 if payload.len() != 2 {
                     return Err(bad_len(rec_offset, "PATHTYPE", 2, payload.len()));
                 }
-                pathtype = u16::from_be_bytes([payload[0], payload[1]]) as u8;
+                pathtype =
+                    u8::try_from(u16::from_be_bytes([payload[0], payload[1]])).unwrap_or(u8::MAX);
             }
             op::BGNEXTN => {
                 if payload.len() != 4 {
@@ -669,13 +670,13 @@ fn decode_chunk(
                 if payload.len() != 8 {
                     return Err(bad_len(rec_offset, "MAG", 8, payload.len()));
                 }
-                mag = decode_ibm_real8(payload.try_into().expect("8 bytes"));
+                mag = payload.try_into().expect("8 bytes");
             }
             op::ANGLE => {
                 if payload.len() != 8 {
                     return Err(bad_len(rec_offset, "ANGLE", 8, payload.len()));
                 }
-                angle = decode_ibm_real8(payload.try_into().expect("8 bytes"));
+                angle = payload.try_into().expect("8 bytes");
             }
             op::COLROW => {
                 if payload.len() != 4 {
@@ -852,8 +853,8 @@ fn decode_chunk(
                                 text: std::mem::take(&mut text_str),
                                 presentation,
                                 strans,
-                                mag,
-                                angle_deg: angle,
+                                mag: decode_ibm_real8(mag),
+                                angle_deg: decode_ibm_real8(angle),
                             });
                         }
                     }
@@ -869,14 +870,7 @@ fn decode_chunk(
                                 message: "SREF missing XY origin".to_owned(),
                             });
                         };
-                        let reflect_x = (strans & 0x8000) != 0;
-                        let transform = Affine2D::from_gds(
-                            reflect_x,
-                            mag,
-                            angle,
-                            i64::from(origin.x),
-                            i64::from(origin.y),
-                        );
+                        let transform = reference_transform(strans, mag, angle, origin.to_i64());
                         out.srefs.push(RawSref {
                             sname: std::mem::take(&mut sname),
                             transform,
@@ -895,8 +889,7 @@ fn decode_chunk(
                         let p0 = xy_scratch[0].to_i64();
                         let p1 = xy_scratch[1].to_i64();
                         let p2 = xy_scratch[2].to_i64();
-                        let reflect_x = (strans & 0x8000) != 0;
-                        let transform = Affine2D::from_gds(reflect_x, mag, angle, p0.x, p0.y);
+                        let transform = reference_transform(strans, mag, angle, p0);
                         out.arefs.push(RawAref {
                             sname: std::mem::take(&mut sname),
                             transform,
@@ -929,6 +922,65 @@ fn read_pt(buf: &[u8], off: usize) -> PointI32 {
     let x = i32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
     let y = i32::from_be_bytes([buf[off + 4], buf[off + 5], buf[off + 6], buf[off + 7]]);
     PointI32::new(x, y)
+}
+
+const IBM_ONE: [u8; 8] = [0x41, 0x10, 0, 0, 0, 0, 0, 0];
+
+fn reference_transform(strans: u16, mag: [u8; 8], angle: [u8; 8], origin: PointI64) -> Affine2D {
+    let reflect_x = strans & 0x8000 != 0;
+    let (negative, mantissa, shift) = ibm_real8_parts(mag);
+    // Test the raw IBM values so a near-quarter-turn or near-unit magnification
+    // rounded by the IEEE conversion cannot become an exact placement.
+    if strans & 0x0006 == 0
+        && !negative
+        && mantissa.is_power_of_two()
+        && shift == -(mantissa.trailing_zeros() as i32)
+        && let Some(q) = exact_quarter_turns(angle)
+    {
+        return Affine2D::from_d4(
+            TransformD4::from_reflect_and_quarters(reflect_x, q),
+            origin.x,
+            origin.y,
+        );
+    }
+
+    let linear = Linear2D::from_gds(reflect_x, decode_ibm_real8(mag), decode_ibm_real8(angle));
+    Affine2D {
+        linear: Linear2D::General(linear.matrix_f64()),
+        tx: origin.x,
+        ty: origin.y,
+    }
+}
+
+fn exact_quarter_turns(angle: [u8; 8]) -> Option<u8> {
+    let (negative, mantissa, shift) = ibm_real8_parts(angle);
+    if mantissa == 0 {
+        return Some(0);
+    }
+    if shift >= 3 {
+        // A multiple of 8 * 45 degrees is an entire number of turns.
+        return mantissa.is_multiple_of(45).then_some(0);
+    }
+    let degrees = if shift >= 0 {
+        mantissa << shift
+    } else {
+        if shift.unsigned_abs() > mantissa.trailing_zeros() {
+            return None;
+        }
+        mantissa >> shift.unsigned_abs()
+    };
+    if !degrees.is_multiple_of(90) {
+        return None;
+    }
+    let q = ((degrees / 90) % 4) as u8;
+    Some(if negative { (4 - q) % 4 } else { q })
+}
+
+fn ibm_real8_parts(bytes: [u8; 8]) -> (bool, u64, i32) {
+    let bits = u64::from_be_bytes(bytes);
+    let mantissa = bits & ((1 << 56) - 1);
+    let exponent = i32::from(bytes[0] & 0x7f) - 64;
+    (bytes[0] & 0x80 != 0, mantissa, exponent * 4 - 56)
 }
 
 fn bad_len(offset: u64, name: &str, expected: usize, got: usize) -> LayoutError {

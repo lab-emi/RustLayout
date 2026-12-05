@@ -12,11 +12,15 @@ description = "Cache-aligned spatial DB, Hilbert-ordered 4-wide flat BVH, HLOD d
 [dependencies]
 bytemuck.workspace = true
 memmap2.workspace = true
+num-bigint = "=0.4.8"
+num-rational = "=0.4.2"
+num-traits = "=0.2.19"
 rayon.workspace = true
 rustlayout-core.workspace = true
 rustlayout-gds.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 xxhash-rust.workspace = true
 
 [dev-dependencies]

@@ -4,13 +4,15 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use rustlayout_app::{LaunchConfig, PexRunConfig, run_layout_pex, run_viewer};
 use rustlayout_core::{CameraState, LayerKey, LayoutError, RectI64, ResourceLimits};
 use rustlayout_db::{
-    BuildTimings, LayoutDb, PickHit, QueryBudget, QueryConfig, QueryStats, pick_box, query_viewport,
+    BuildTimings, CellDb, ExactXorReport, LayoutDb, PickHit, QueryBudget, QueryConfig, QueryStats,
+    XorConfig, XorError, XorLimits, exact_xor, pick_box, query_viewport,
 };
 use rustlayout_gds::{ParseTimings, parse_gds_file};
 use rustlayout_render::{GpuContext, LayoutRenderer, RenderOptions, RenderStats, write_rgba_png};
@@ -149,19 +151,34 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Headless GPU visual XOR diff between two layouts (`A \ B` copper, `B \ A` mint).
+    /// Compare layout coverage with an exact DBU check, a visual XOR PNG, or both.
     Diff {
         /// Reference layout A (`.gds` or `.rlay`).
         a: PathBuf,
         /// Target layout B (`.gds` or `.rlay`).
         b: PathBuf,
-        /// Output diff PNG path.
+        /// Output diff PNG path (required unless --exact-dbu is given).
+        #[arg(long, required_unless_present = "exact_dbu")]
+        out: Option<PathBuf>,
+        /// Compare the full mask geometry in integer DBU. All top cells contribute by default.
         #[arg(long)]
-        out: PathBuf,
+        exact_dbu: bool,
+        /// Run the exact check and exit with status 1 if it finds differences.
+        #[arg(long)]
+        fail_on_diff: bool,
+        /// Comma-separated layer/datatype filter (e.g. `68/20,69/20`).
+        #[arg(long)]
+        layers: Option<String>,
+        /// Compare and render this cell from layout A.
+        #[arg(long)]
+        top_a: Option<String>,
+        /// Compare and render this cell from layout B.
+        #[arg(long)]
+        top_b: Option<String>,
         /// Optional KLayout `.lyp` file.
         #[arg(long)]
         lyp: Option<PathBuf>,
-        /// Optional shared viewport bbox `x0,y0,x1,y1`.
+        /// Optional shared PNG viewport bbox `x0,y0,x1,y1`.
         #[arg(long, allow_hyphen_values = true)]
         bbox: Option<String>,
         /// Output width in pixels.
@@ -403,6 +420,18 @@ struct DiffReport {
     schema: &'static str,
     a: String,
     b: String,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    visual: Option<VisualDiffReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exact_dbu: Option<ExactDiffOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exact_elapsed_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    render_error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct VisualDiffReport {
     out: String,
     width: u32,
     height: u32,
@@ -410,6 +439,19 @@ struct DiffReport {
     total_pixels: u64,
     diff_percent: f64,
     render_stats: RenderStats,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum ExactDiffOutcome {
+    Verified {
+        #[serde(flatten)]
+        report: ExactXorReport,
+    },
+    Unverified {
+        message: String,
+        error: XorError,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -512,6 +554,115 @@ fn load_styles(
     Ok(table)
 }
 
+fn select_diff_top<'a>(
+    db: &'a LayoutDb,
+    name: Option<&str>,
+) -> Result<Option<&'a CellDb>, LayoutError> {
+    name.map(|name| {
+        db.cell_id(name)
+            .and_then(|id| db.cells.get(id.index()))
+            .ok_or_else(|| LayoutError::CellNotFound(name.to_owned()))
+    })
+    .transpose()
+}
+
+fn render_diff_png(
+    a: &LayoutDb,
+    top_a: Option<&CellDb>,
+    b: &LayoutDb,
+    top_b: Option<&CellDb>,
+    lyp: Option<&Path>,
+    bbox: Option<&str>,
+    width: u32,
+    height: u32,
+    layers: Option<&HashSet<LayerKey>>,
+    out: &Path,
+) -> Result<VisualDiffReport, LayoutError> {
+    let top_a = top_a
+        .or_else(|| a.primary_top_cell())
+        .ok_or_else(|| LayoutError::CellNotFound("<no top cell A>".to_owned()))?;
+    let top_b = top_b
+        .or_else(|| b.primary_top_cell())
+        .ok_or_else(|| LayoutError::CellNotFound("<no top cell B>".to_owned()))?;
+    let view_box = bbox
+        .map(parse_bbox_str)
+        .transpose()?
+        .unwrap_or_else(|| top_a.bbox.union(top_b.bbox));
+    let cam = CameraState::fit_rect(
+        view_box,
+        width,
+        height,
+        if bbox.is_some() { 0.0 } else { 0.02 },
+    );
+    let mut styles = load_styles(lyp, PdkPreset::Auto, a)?;
+    styles.ensure_layers(&b.layers);
+    styles.background = Rgba8::SIGNAL_FORGE_INK;
+    if let Some(keep) = layers {
+        for style in &mut styles.layers {
+            style.visible = keep.contains(&style.layer);
+        }
+    }
+
+    let ctx = GpuContext::new_headless()?;
+    let mut renderer = LayoutRenderer::new(ctx, 1024);
+    let (rgba, diff_pixels, render_stats) = renderer.render_xor_diff_to_rgba(
+        a,
+        top_a.id,
+        b,
+        top_b.id,
+        &cam,
+        &styles,
+        RenderOptions::exact_headless(),
+    )?;
+    write_rgba_png(out, width, height, &rgba)?;
+    let total_pixels = u64::from(width) * u64::from(height);
+    Ok(VisualDiffReport {
+        out: out.display().to_string(),
+        width,
+        height,
+        diff_pixels,
+        total_pixels,
+        diff_percent: 100.0 * diff_pixels as f64 / total_pixels.max(1) as f64,
+        render_stats,
+    })
+}
+
+#[expect(clippy::print_stdout, reason = "CLI human summary output")]
+fn print_diff_summary(diff: &DiffReport) {
+    match &diff.exact_dbu {
+        Some(ExactDiffOutcome::Verified { report }) => {
+            let mut area = report.total_diff_area_dbu2.to_string();
+            if let Some(fraction) = &report.total_diff_area_fraction_dbu2 {
+                area = format!("{area} + {}/{}", fraction.numerator, fraction.denominator);
+            }
+            println!(
+                "Exact DBU XOR | identical={} | {} diff boxes, {} DBU² across {} checked layers in {:.3} ms",
+                report.identical,
+                report.total_diff_boxes,
+                area,
+                report.layers_checked,
+                report.elapsed_ms,
+            );
+        }
+        Some(ExactDiffOutcome::Unverified { message, .. }) => {
+            eprintln!("Exact DBU XOR unverified ({message})");
+        }
+        None => {}
+    }
+    if let Some(visual) = &diff.visual {
+        println!(
+            "XOR diff -> {} | diff_pixels={} ({:.3}%) in {:.1} ms",
+            visual.out,
+            visual.diff_pixels,
+            visual.diff_percent,
+            visual.render_stats.timings.total_ms,
+        );
+    }
+    if let Some(error) = &diff.render_error {
+        eprintln!("XOR PNG failed ({error})");
+    }
+}
+
 fn read_png_rgba(path: &Path) -> Result<(u32, u32, Vec<u8>), LayoutError> {
     let file = File::open(path).map_err(|e| LayoutError::io(path, e))?;
     let mut decoder = png::Decoder::new(BufReader::new(file));
@@ -564,7 +715,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command {
         Command::Info {
@@ -979,6 +1130,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             a,
             b,
             out,
+            exact_dbu,
+            fail_on_diff,
+            layers,
+            top_a,
+            top_b,
             lyp,
             bbox,
             width,
@@ -987,51 +1143,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let db_a = LayoutDb::open(&a, &ResourceLimits::standard())?;
             let db_b = LayoutDb::open(&b, &ResourceLimits::standard())?;
-            let top_a = db_a
-                .primary_top_cell()
-                .ok_or_else(|| LayoutError::CellNotFound("<no top cell A>".to_owned()))?;
-            let top_b = db_b
-                .primary_top_cell()
-                .ok_or_else(|| LayoutError::CellNotFound("<no top cell B>".to_owned()))?;
-            let view_box = match bbox {
-                Some(ref s) => parse_bbox_str(s)?,
-                None => top_a.bbox.union(top_b.bbox),
+            let top_a = select_diff_top(&db_a, top_a.as_deref())?;
+            let top_b = select_diff_top(&db_b, top_b.as_deref())?;
+            let config = XorConfig {
+                top_a: top_a.map(|cell| cell.id),
+                top_b: top_b.map(|cell| cell.id),
+                layers: layers.as_deref().map(parse_layer_filter).transpose()?,
             };
-            let cam = CameraState::fit_rect(
-                view_box,
-                width,
-                height,
-                if bbox.is_some() { 0.0 } else { 0.02 },
-            );
-            let mut styles = load_styles(lyp.as_deref(), PdkPreset::Auto, &db_a)?;
-            styles.ensure_layers(&db_b.layers);
-            styles.background = Rgba8::SIGNAL_FORGE_INK;
-
-            let ctx = GpuContext::new_headless()?;
-            let mut renderer = LayoutRenderer::new(ctx, 1024);
-            let (rgba, diff_pixels, render_stats) = renderer.render_xor_diff_to_rgba(
-                &db_a,
-                top_a.id,
-                &db_b,
-                top_b.id,
-                &cam,
-                &styles,
-                RenderOptions::exact_headless(),
-            )?;
-            write_rgba_png(&out, width, height, &rgba)?;
-            let total_pixels = u64::from(width) * u64::from(height);
-            let report = DiffReport {
+            let mut report = DiffReport {
                 schema: "rusteda.v1",
                 a: a.display().to_string(),
                 b: b.display().to_string(),
-                out: out.display().to_string(),
-                width,
-                height,
-                diff_pixels,
-                total_pixels,
-                diff_percent: 100.0 * (diff_pixels as f64) / (total_pixels.max(1) as f64),
-                render_stats,
+                visual: None,
+                exact_dbu: None,
+                exact_elapsed_ms: None,
+                render_error: None,
             };
+            let mut status = ExitCode::SUCCESS;
+            if exact_dbu || fail_on_diff {
+                let result = exact_xor(&db_a, &db_b, &config, &XorLimits::default());
+                report.exact_dbu = Some(match result {
+                    Ok(exact) => {
+                        if fail_on_diff && !exact.identical {
+                            status = ExitCode::from(1);
+                        }
+                        report.exact_elapsed_ms = Some(exact.elapsed_ms);
+                        ExactDiffOutcome::Verified { report: exact }
+                    }
+                    Err(error) => {
+                        status = ExitCode::from(2);
+                        ExactDiffOutcome::Unverified {
+                            message: error.to_string(),
+                            error,
+                        }
+                    }
+                });
+            }
+            if let Some(out) = out {
+                match render_diff_png(
+                    &db_a,
+                    top_a,
+                    &db_b,
+                    top_b,
+                    lyp.as_deref(),
+                    bbox.as_deref(),
+                    width,
+                    height,
+                    config.layers.as_ref(),
+                    &out,
+                ) {
+                    Ok(visual) => report.visual = Some(visual),
+                    Err(error) => {
+                        report.render_error = Some(error.to_string());
+                        status = ExitCode::from(2);
+                    }
+                }
+            }
             if json {
                 let text = serde_json::to_string_pretty(&report)?;
                 #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
@@ -1039,17 +1206,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("{text}");
                 }
             } else {
-                #[expect(clippy::print_stdout, reason = "CLI human summary output")]
-                {
-                    println!(
-                        "XOR diff -> {} | diff_pixels={} ({:.3}%) in {:.1} ms",
-                        report.out,
-                        report.diff_pixels,
-                        report.diff_percent,
-                        report.render_stats.timings.total_ms,
-                    );
-                }
+                print_diff_summary(&report);
             }
+            return Ok(status);
         }
         Command::Bench {
             file,
@@ -1463,5 +1622,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             run_viewer(cfg)?;
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }

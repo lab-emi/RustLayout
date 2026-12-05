@@ -187,14 +187,9 @@ impl Linear2D {
     /// Builds a linear transform from GDSII `reflect_x`, `mag`, and `angle_deg`.
     #[must_use]
     pub fn from_gds(reflect_x: bool, mag: f64, angle_deg: f64) -> Self {
-        const EPS: f64 = 1.0e-9;
-        let norm_angle = angle_deg.rem_euclid(360.0);
-        if (mag - 1.0).abs() < EPS {
-            let nearest_q = (norm_angle / 90.0).round();
-            if (norm_angle - nearest_q * 90.0).abs() < 1.0e-7 {
-                let q = (nearest_q as i32).rem_euclid(4) as u8;
-                return Self::ExactD4(TransformD4::from_reflect_and_quarters(reflect_x, q));
-            }
+        if mag == 1.0 && angle_deg % 90.0 == 0.0 {
+            let q = (angle_deg.rem_euclid(360.0) / 90.0) as u8;
+            return Self::ExactD4(TransformD4::from_reflect_and_quarters(reflect_x, q));
         }
         let rad = angle_deg.to_radians();
         let cos = rad.cos();

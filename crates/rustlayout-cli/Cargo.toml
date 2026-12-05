@@ -29,5 +29,8 @@ serde.workspace = true
 serde_json.workspace = true
 wgpu.workspace = true
 
+[dev-dependencies]
+rustlayout-benchgen = { path = "../rustlayout-benchgen" }
+
 [lints]
 workspace = true
