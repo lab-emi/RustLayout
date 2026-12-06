@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use rustlayout_core::{LayerKey, PointI32, RectI32};
 use rustlayout_db::{LayerBucketMeta, LayoutDb};
 use rustlayout_gds::{CellId, path_to_polygon};
@@ -288,21 +289,48 @@ impl VramPool {
             let start = (chunk_id as usize) * (POLY_CHUNK_LEN as usize);
             let end = (start + POLY_CHUNK_LEN as usize).min(bucket.polys.len());
             if start < end {
-                for poly in &bucket.polys[start..end] {
-                    let verts = db.polygon_vertices(bucket, poly);
-                    if verts.len() < 3 {
-                        continue;
+                let slice = &bucket.polys[start..end];
+                if slice.len() >= 32 {
+                    let per_poly: Vec<(&[PointI32], Vec<u32>)> = slice
+                        .par_iter()
+                        .filter_map(|poly| {
+                            let verts = db.polygon_vertices(bucket, poly);
+                            if verts.len() < 3 {
+                                None
+                            } else {
+                                Some((verts, triangulate_polygon(verts)))
+                            }
+                        })
+                        .collect();
+                    for (verts, tris) in per_poly {
+                        let base = all_verts.len() as u32;
+                        all_verts.extend_from_slice(verts);
+                        for idx in tris {
+                            all_indices.push(base + idx);
+                        }
+                        for i in 0..verts.len() {
+                            let a = verts[i];
+                            let b = verts[(i + 1) % verts.len()];
+                            all_edges.push([a.x, a.y, b.x, b.y]);
+                        }
                     }
-                    let base = all_verts.len() as u32;
-                    all_verts.extend_from_slice(verts);
-                    let tris = triangulate_polygon(verts);
-                    for idx in tris {
-                        all_indices.push(base + idx);
-                    }
-                    for i in 0..verts.len() {
-                        let a = verts[i];
-                        let b = verts[(i + 1) % verts.len()];
-                        all_edges.push([a.x, a.y, b.x, b.y]);
+                } else {
+                    for poly in slice {
+                        let verts = db.polygon_vertices(bucket, poly);
+                        if verts.len() < 3 {
+                            continue;
+                        }
+                        let base = all_verts.len() as u32;
+                        all_verts.extend_from_slice(verts);
+                        let tris = triangulate_polygon(verts);
+                        for idx in tris {
+                            all_indices.push(base + idx);
+                        }
+                        for i in 0..verts.len() {
+                            let a = verts[i];
+                            let b = verts[(i + 1) % verts.len()];
+                            all_edges.push([a.x, a.y, b.x, b.y]);
+                        }
                     }
                 }
             }

@@ -8,6 +8,10 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use rusteda_compute::device::{
+    DEVICE_ENV_VAR, DeviceChoice, DeviceDecision, PrecisionClass, TaskKind, WorkloadProfile,
+    select_device,
+};
 use rustlayout_app::{LaunchConfig, PexRunConfig, run_layout_pex, run_viewer};
 use rustlayout_core::{
     CameraState, LayerKey, LayoutError, LayoutOverlay, OverlayLimits, RectI64, ResourceLimits,
@@ -18,7 +22,9 @@ use rustlayout_db::{
 };
 use rustlayout_gds::{ParseTimings, parse_gds_file};
 use rustlayout_render::{
-    GpuContext, LayoutRenderer, OverlayStats, RenderOptions, RenderStats, write_rgba_png,
+    GpuContext, LayoutRenderer, OverlayStats, RenderOptions, RenderStats,
+    render_to_png_with_overlay_cpu, render_to_rgba_cpu, render_xor_diff_to_rgba_cpu,
+    write_rgba_png,
 };
 use rustlayout_style::{LayerStyleTable, PdkPreset, Rgba8};
 use rustrcx_formats::spice::{ExtractionMode, write_spice_subckt};
@@ -26,11 +32,46 @@ use rustrcx_profile::Corner;
 use rustrcx_solver::{ReduceMode, SolverEngine};
 use serde::Serialize;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum DeviceArg {
+    /// Pure-Rust CPU execution (default across the RustEDA suite).
+    Cpu,
+    /// Require GPU acceleration (wgpu Metal/Vulkan).
+    Gpu,
+    /// Task- and hardware-aware CPU/GPU selection.
+    Auto,
+    /// Require Apple Silicon Metal GPU execution.
+    Metal,
+    /// Require NVIDIA CUDA GPU execution.
+    Cuda,
+}
+
+impl From<DeviceArg> for DeviceChoice {
+    fn from(value: DeviceArg) -> Self {
+        match value {
+            DeviceArg::Cpu => Self::Cpu,
+            DeviceArg::Gpu => Self::Gpu,
+            DeviceArg::Auto => Self::Auto,
+            DeviceArg::Metal => Self::Metal,
+            DeviceArg::Cuda => Self::Cuda,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum PresetArg {
     Auto,
+    #[value(alias = "sky130A", alias = "sky130")]
     Sky130a,
+    #[value(alias = "sg13g2", alias = "ihp_sg13g2")]
     IhpSg13g2,
+    #[value(alias = "gf180mcuD", alias = "gf180mcud", alias = "gf180")]
     Gf180mcuD,
     Canonical,
 }
@@ -51,9 +92,38 @@ impl From<PresetArg> for PdkPreset {
 #[command(
     name = "rustlayout",
     version,
-    about = "Pure-Rust, GPU-accelerated GB-scale GDSII/OASIS IC layout viewer & toolkit"
+    about = "Pure-Rust, GPU-accelerated GB-scale GDSII/OASIS IC layout viewer & toolkit",
+    after_help = "\
+Examples:
+  rustlayout info chip.gds --format json
+  rustlayout render chip.gds --out chip.png --preset ihp-sg13g2 --device auto
+  rustlayout diff golden.gds tapeout.gds --fail-on-diff
+  rustlayout diff golden.gds tapeout.gds --exact-dbu --out diff.png --device gpu
+  rustlayout bench chip.gds --frames 120 --device gpu
+  rustlayout pex chip.gds --pdk ihp-sg13g2 --out-spef chip.spef"
 )]
 struct Cli {
+    /// Compute accelerator (`cpu` default, `gpu`, `auto`, `metal`, `cuda`).
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value_t = DeviceArg::Cpu,
+        env = DEVICE_ENV_VAR
+    )]
+    device: DeviceArg,
+    /// CPU worker threads (`0` = all logical cores).
+    #[arg(long, global = true, default_value_t = 0)]
+    threads: usize,
+    /// Output format (`text` or `json`).
+    #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+    /// Suppress non-essential human-readable output.
+    #[arg(short = 'q', long, global = true)]
+    quiet: bool,
+    /// Emit verbose device-selection and timing diagnostics to stderr.
+    #[arg(short = 'v', long, global = true)]
+    verbose: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -108,7 +178,7 @@ enum Command {
         #[command(subcommand)]
         action: CacheAction,
     },
-    /// Headless GPU render of a `.gds` or `.rlay` layout to PNG.
+    /// Headless render of a `.gds` or `.rlay` layout to PNG (CPU Rayon or GPU wgpu).
     Render {
         /// Path to `.gds` or `.rlay`.
         file: PathBuf,
@@ -122,7 +192,7 @@ enum Command {
         #[arg(long)]
         lyp: Option<PathBuf>,
         /// Built-in PDK preset (ignored when `--lyp` is given).
-        #[arg(long, value_enum, default_value_t = PresetArg::Auto)]
+        #[arg(long, value_enum, ignore_case = true, default_value_t = PresetArg::Auto)]
         preset: PresetArg,
         /// Optional top cell override.
         #[arg(long)]
@@ -136,7 +206,7 @@ enum Command {
         /// Output image width in pixels.
         #[arg(long, default_value_t = 1920)]
         width: u32,
-        /// Output image height in pixels (defaults to aspect-matched height or 1080).
+        /// Output image height in pixels (defaults to aspect-matched height from --width, clamped to 64..=8192).
         #[arg(long)]
         height: Option<u32>,
         /// HLOD threshold `tau_lod` in pixels (`0.0` = exact geometry, `2.0` = fast macro render).
@@ -164,8 +234,8 @@ enum Command {
         a: PathBuf,
         /// Target layout B (`.gds` or `.rlay`).
         b: PathBuf,
-        /// Output diff PNG path (required unless --exact-dbu is given).
-        #[arg(long, required_unless_present = "exact_dbu")]
+        /// Output diff PNG path (required unless --exact-dbu or --fail-on-diff is given).
+        #[arg(long, required_unless_present_any = ["exact_dbu", "fail_on_diff"])]
         out: Option<PathBuf>,
         /// Compare the full mask geometry in integer DBU. All top cells contribute by default.
         #[arg(long)]
@@ -295,7 +365,7 @@ enum Command {
         #[arg(long)]
         lyp: Option<PathBuf>,
         /// Built-in PDK style preset (used when `--lyp` is omitted).
-        #[arg(long, value_enum, default_value_t = PresetArg::Auto)]
+        #[arg(long, value_enum, ignore_case = true, default_value_t = PresetArg::Auto)]
         preset: PresetArg,
         /// Optional top cell name override.
         #[arg(long)]
@@ -415,6 +485,8 @@ struct RenderReport {
     schema: &'static str,
     file: String,
     out: String,
+    device_requested: String,
+    device_selected: String,
     adapter: String,
     backend: String,
     width: u32,
@@ -445,6 +517,8 @@ struct DiffReport {
 #[derive(Debug, Serialize)]
 struct VisualDiffReport {
     out: String,
+    device_requested: String,
+    device_selected: String,
     width: u32,
     height: u32,
     diff_pixels: u64,
@@ -486,6 +560,8 @@ struct FrameSample {
 struct BenchReport {
     schema: &'static str,
     file: String,
+    device_requested: String,
+    device_selected: String,
     adapter: String,
     backend: String,
     width: u32,
@@ -578,6 +654,45 @@ fn select_diff_top<'a>(
     .transpose()
 }
 
+fn choose_render_device(
+    requested: DeviceChoice,
+    task: TaskKind,
+    width: u32,
+    height: u32,
+    shapes: usize,
+    frames: u32,
+    threads: usize,
+    verbose: bool,
+) -> Result<DeviceDecision, LayoutError> {
+    let pixels = u64::from(width.max(1)).saturating_mul(u64::from(height.max(1)));
+    let shape_work = (shapes as u64).max(1);
+    let ops_per_px = 18.0 + (shape_work as f64 / pixels.max(1) as f64) * 40.0;
+    let workload = WorkloadProfile {
+        task,
+        elements: pixels.max(shape_work),
+        parallel_width: pixels,
+        sync_barriers: u64::from(frames.max(1)),
+        ops_per_elem_barrier: ops_per_px,
+        bytes_per_elem_barrier: 32.0,
+        transfer_bytes: pixels
+            .saturating_mul(4)
+            .saturating_add(shape_work.saturating_mul(16)),
+        working_set_bytes: pixels
+            .saturating_mul(24)
+            .saturating_add(shape_work.saturating_mul(24)),
+        precision: PrecisionClass::F32,
+        gpu_kernel_available: true,
+        cpu_threads: threads,
+        gpu_warm: frames > 1,
+    };
+    let decision = select_device(requested, &workload)
+        .map_err(|e| LayoutError::Render(format!("device selection failed: {e}")))?;
+    if verbose {
+        eprintln!("[rustlayout] {}", decision.summary_line());
+    }
+    Ok(decision)
+}
+
 fn render_diff_png(
     a: &LayoutDb,
     top_a: Option<&CellDb>,
@@ -589,6 +704,9 @@ fn render_diff_png(
     height: u32,
     layers: Option<&HashSet<LayerKey>>,
     out: &Path,
+    device: DeviceChoice,
+    threads: usize,
+    verbose: bool,
 ) -> Result<VisualDiffReport, LayoutError> {
     let top_a = top_a
         .or_else(|| a.primary_top_cell())
@@ -615,21 +733,46 @@ fn render_diff_png(
         }
     }
 
-    let ctx = GpuContext::new_headless()?;
-    let mut renderer = LayoutRenderer::new(ctx, 1024);
-    let (rgba, diff_pixels, render_stats) = renderer.render_xor_diff_to_rgba(
-        a,
-        top_a.id,
-        b,
-        top_b.id,
-        &cam,
-        &styles,
-        RenderOptions::exact_headless(),
+    let decision = choose_render_device(
+        device,
+        TaskKind::LayoutXorDiff,
+        width,
+        height,
+        a.total_rects() + b.total_rects(),
+        1,
+        threads,
+        verbose,
     )?;
+
+    let (rgba, diff_pixels, render_stats) = if decision.uses_gpu() {
+        let ctx = GpuContext::new_headless()?;
+        let mut renderer = LayoutRenderer::new(ctx, 1024);
+        renderer.render_xor_diff_to_rgba(
+            a,
+            top_a.id,
+            b,
+            top_b.id,
+            &cam,
+            &styles,
+            RenderOptions::exact_headless(),
+        )?
+    } else {
+        render_xor_diff_to_rgba_cpu(
+            a,
+            top_a.id,
+            b,
+            top_b.id,
+            &cam,
+            &styles,
+            RenderOptions::exact_headless(),
+        )?
+    };
     write_rgba_png(out, width, height, &rgba)?;
     let total_pixels = u64::from(width) * u64::from(height);
     Ok(VisualDiffReport {
         out: out.display().to_string(),
+        device_requested: device.name().to_owned(),
+        device_selected: decision.selected.name().to_owned(),
         width,
         height,
         diff_pixels,
@@ -727,8 +870,39 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+fn main() -> ExitCode {
     let cli = Cli::parse();
+    let format = cli.format;
+    match run(cli) {
+        Ok(code) => code,
+        Err(err) => {
+            if matches!(format, OutputFormat::Json) {
+                let payload = serde_json::json!({
+                    "schema": "rusteda.v1",
+                    "status": "error",
+                    "error": err.to_string(),
+                });
+                eprintln!("{payload}");
+            } else {
+                eprintln!("error: {err}");
+            }
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    if cli.threads > 0 {
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(cli.threads)
+            .build_global();
+    }
+    let device_choice: DeviceChoice = cli.device.into();
+    let global_json = matches!(cli.format, OutputFormat::Json);
+    let quiet = cli.quiet;
+    let verbose = cli.verbose;
+    let threads = cli.threads;
+
     match cli.command {
         Command::Info {
             file,
@@ -807,13 +981,13 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 timings: layout.timings,
             };
 
-            if json {
+            if json || global_json {
                 let text = serde_json::to_string_pretty(&report)?;
                 #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
                 {
                     println!("{text}");
                 }
-            } else {
+            } else if !quiet {
                 #[expect(clippy::print_stdout, reason = "CLI human summary output")]
                 {
                     println!(
@@ -922,13 +1096,13 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 hits,
             };
 
-            if json {
+            if json || global_json {
                 let text = serde_json::to_string_pretty(&report)?;
                 #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
                 {
                     println!("{text}");
                 }
-            } else {
+            } else if !quiet {
                 #[expect(clippy::print_stdout, reason = "CLI human summary output")]
                 {
                     println!(
@@ -963,13 +1137,13 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     build_timings: db.timings,
                     write_ms,
                 };
-                if json {
+                if json || global_json {
                     let text = serde_json::to_string_pretty(&report)?;
                     #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
                     {
                         println!("{text}");
                     }
-                } else {
+                } else if !quiet {
                     #[expect(clippy::print_stdout, reason = "CLI human summary output")]
                     {
                         println!(
@@ -1016,13 +1190,13 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     full_die_query_ms: query_ms,
                     full_die_stats: stats,
                 };
-                if json {
+                if json || global_json {
                     let text = serde_json::to_string_pretty(&report)?;
                     #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
                     {
                         println!("{text}");
                     }
-                } else {
+                } else if !quiet {
                     #[expect(clippy::print_stdout, reason = "CLI human summary output")]
                     {
                         println!(
@@ -1090,10 +1264,16 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 styles.set_all_solid();
             }
 
-            let ctx = GpuContext::new_headless()?;
-            let adapter = ctx.capabilities.adapter_name.clone();
-            let backend = ctx.capabilities.backend.clone();
-            let mut renderer = LayoutRenderer::new(ctx, max_vram_mib);
+            let decision = choose_render_device(
+                device_choice,
+                TaskKind::LayoutRender,
+                width,
+                computed_h,
+                db.total_rects(),
+                1,
+                threads,
+                verbose,
+            )?;
             let opts = RenderOptions {
                 lod_threshold_px: lod_px,
                 draw_stipples: !solid,
@@ -1101,20 +1281,45 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 enable_layer_cache: false,
                 ..RenderOptions::exact_headless()
             };
-            let (render_stats, overlay_stats) = renderer.render_to_png_with_overlay(
-                &db,
-                top_cell.id,
-                &cam,
-                &styles,
-                opts,
-                &overlays,
-                &out,
-            )?;
+            let (adapter, backend, render_stats, overlay_stats) = if decision.uses_gpu() {
+                let ctx = GpuContext::new_headless()?;
+                let adapter = ctx.capabilities.adapter_name.clone();
+                let backend = ctx.capabilities.backend.clone();
+                let mut renderer = LayoutRenderer::new(ctx, max_vram_mib);
+                let (render_stats, overlay_stats) = renderer.render_to_png_with_overlay(
+                    &db,
+                    top_cell.id,
+                    &cam,
+                    &styles,
+                    opts,
+                    &overlays,
+                    &out,
+                )?;
+                (adapter, backend, render_stats, overlay_stats)
+            } else {
+                let (render_stats, overlay_stats) = render_to_png_with_overlay_cpu(
+                    &db,
+                    top_cell.id,
+                    &cam,
+                    &styles,
+                    opts,
+                    &overlays,
+                    &out,
+                )?;
+                (
+                    format!("CPU ({} threads)", rayon::current_num_threads()),
+                    "cpu-rayon".to_owned(),
+                    render_stats,
+                    overlay_stats,
+                )
+            };
 
             let report = RenderReport {
                 schema: "rusteda.v1",
                 file: file.display().to_string(),
                 out: out.display().to_string(),
+                device_requested: device_choice.name().to_owned(),
+                device_selected: decision.selected.name().to_owned(),
                 adapter,
                 backend,
                 width,
@@ -1125,13 +1330,13 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 overlay: (!overlays.is_empty()).then_some(overlay_stats),
                 total_ms: t_all.elapsed().as_secs_f64() * 1000.0,
             };
-            if json {
+            if json || global_json {
                 let text = serde_json::to_string_pretty(&report)?;
                 #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
                 {
                     println!("{text}");
                 }
-            } else {
+            } else if !quiet {
                 #[expect(clippy::print_stdout, reason = "CLI human summary output")]
                 {
                     println!(
@@ -1213,6 +1418,9 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     height,
                     config.layers.as_ref(),
                     &out,
+                    device_choice,
+                    threads,
+                    verbose,
                 ) {
                     Ok(visual) => report.visual = Some(visual),
                     Err(error) => {
@@ -1221,13 +1429,13 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     }
                 }
             }
-            if json {
+            if json || global_json {
                 let text = serde_json::to_string_pretty(&report)?;
                 #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
                 {
                     println!("{text}");
                 }
-            } else {
+            } else if !quiet {
                 print_diff_summary(&report);
             }
             return Ok(status);
@@ -1261,27 +1469,23 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             styles.background = Rgba8::SIGNAL_FORGE_INK;
 
-            let ctx = GpuContext::new_headless()?;
-            let adapter = ctx.capabilities.adapter_name.clone();
-            let backend = ctx.capabilities.backend.clone();
-            let target_fmt = wgpu::TextureFormat::Rgba8Unorm;
-            let target_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("bench-target"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: target_fmt,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let bench_task = if diff_db.is_some() {
+                TaskKind::LayoutXorDiff
+            } else {
+                TaskKind::LayoutRender
+            };
+            let bench_shapes = db.total_rects() + diff_db.as_ref().map_or(0, LayoutDb::total_rects);
+            let decision = choose_render_device(
+                device_choice,
+                bench_task,
+                width,
+                height,
+                bench_shapes,
+                frames.saturating_add(toggle_frames).max(1),
+                threads,
+                verbose,
+            )?;
 
-            let mut renderer = LayoutRenderer::new(ctx, max_vram_mib);
             let opts = RenderOptions {
                 lod_threshold_px: lod_px,
                 ..RenderOptions::interactive_fast()
@@ -1292,102 +1496,37 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             let span_x = (top.bbox.width() as f64).max(1000.0);
             let span_y = (top.bbox.height() as f64).max(1000.0);
 
-            // Warmup frame (compiles GPU pipelines & warms shader caches)
-            let _ = renderer.render_to_view(
-                &db,
-                top.id,
-                &base_cam,
-                &styles,
-                opts,
-                &target_view,
-                target_fmt,
-                true,
-            )?;
-
-            // Scripted flythrough: full-chip pan -> continuous log zoom down to 100 nm -> pan -> zoom out
             let mut frame_times = Vec::with_capacity(frames as usize);
             let mut samples = Vec::with_capacity(frames as usize);
+            let mut toggle_times = Vec::with_capacity(toggle_frames as usize);
             let mut peak_vram_bytes = 0u64;
             let mut last_evictions = 0u64;
 
-            for f in 0..frames {
-                let t = f64::from(f) / f64::from(frames.max(1));
-                let phase = (t * std::f64::consts::TAU).sin();
-                // Log zoom sweep from full die down to ~0.1 DBU/px (100 nm window) and back
-                let zoom_exp = (t * std::f64::consts::PI).sin().powi(2);
-                let min_dpp = 0.2f64;
-                let dpp =
-                    base_cam.dbu_per_pixel * (min_dpp / base_cam.dbu_per_pixel).powf(zoom_exp);
-                let cx = cx0
-                    + 0.18
-                        * span_x
-                        * (t * 4.0 * std::f64::consts::PI).cos()
-                        * (1.0 - 0.8 * zoom_exp);
-                let cy = cy0 + 0.18 * span_y * phase * (1.0 - 0.8 * zoom_exp);
-                let cam = CameraState::new(cx, cy, dpp, width, height);
-
-                let st = if let (Some(ddb), Some(dtop)) = (diff_db.as_ref(), diff_top) {
-                    renderer.render_xor_diff_to_view(
-                        &db,
-                        top.id,
-                        ddb,
-                        dtop,
-                        &cam,
-                        &styles,
-                        opts,
-                        &target_view,
-                        target_fmt,
-                        true,
-                    )?
-                } else {
-                    renderer.render_to_view(
-                        &db,
-                        top.id,
-                        &cam,
-                        &styles,
-                        opts,
-                        &target_view,
-                        target_fmt,
-                        true,
-                    )?
-                };
-                frame_times.push(st.timings.total_ms);
-                samples.push(FrameSample {
-                    frame: f,
-                    dbu_per_pixel: dpp,
-                    cull_ms: st.timings.cull_ms,
-                    upload_ms: st.timings.upload_ms,
-                    raster_ms: st.timings.raster_ms,
-                    composite_ms: st.timings.composite_ms,
-                    total_ms: st.timings.total_ms,
-                    draw_calls: st.draw_calls,
-                    rects_drawn: st.rects_drawn,
-                    lod_quads_drawn: st.lod_quads_drawn,
-                    upload_bytes: st.vram.last_frame_upload_bytes,
-                    deferred_chunks: st.vram.last_frame_deferred_chunks,
+            let (adapter, backend) = if decision.uses_gpu() {
+                let ctx = GpuContext::new_headless()?;
+                let adapter = ctx.capabilities.adapter_name.clone();
+                let backend = ctx.capabilities.backend.clone();
+                let target_fmt = wgpu::TextureFormat::Rgba8Unorm;
+                let target_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("bench-target"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: target_fmt,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
                 });
-                peak_vram_bytes = peak_vram_bytes.max(st.vram.resident_bytes);
-                last_evictions = st.vram.evictions;
-            }
+                let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-            // Rapid layer toggle benchmark at fixed full-die view (tests < 1 ms GPU composite-only cache!)
-            let _ = renderer.render_to_view(
-                &db,
-                top.id,
-                &base_cam,
-                &styles,
-                opts,
-                &target_view,
-                target_fmt,
-                true,
-            )?;
-            let mut toggle_times = Vec::with_capacity(toggle_frames as usize);
-            for t in 0..toggle_frames {
-                if !styles.layers.is_empty() {
-                    let idx = (t as usize) % styles.layers.len();
-                    styles.layers[idx].visible = !styles.layers[idx].visible;
-                }
-                let st = renderer.render_to_view(
+                let mut renderer = LayoutRenderer::new(ctx, max_vram_mib);
+
+                // Warmup frame (compiles GPU pipelines & warms shader caches)
+                let _ = renderer.render_to_view(
                     &db,
                     top.id,
                     &base_cam,
@@ -1397,8 +1536,149 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     target_fmt,
                     true,
                 )?;
-                toggle_times.push(st.timings.total_ms);
-            }
+
+                for f in 0..frames {
+                    let t = f64::from(f) / f64::from(frames.max(1));
+                    let phase = (t * std::f64::consts::TAU).sin();
+                    let zoom_exp = (t * std::f64::consts::PI).sin().powi(2);
+                    let min_dpp = 0.2f64;
+                    let dpp =
+                        base_cam.dbu_per_pixel * (min_dpp / base_cam.dbu_per_pixel).powf(zoom_exp);
+                    let cx = cx0
+                        + 0.18
+                            * span_x
+                            * (t * 4.0 * std::f64::consts::PI).cos()
+                            * (1.0 - 0.8 * zoom_exp);
+                    let cy = cy0 + 0.18 * span_y * phase * (1.0 - 0.8 * zoom_exp);
+                    let cam = CameraState::new(cx, cy, dpp, width, height);
+
+                    let st = if let (Some(ddb), Some(dtop)) = (diff_db.as_ref(), diff_top) {
+                        renderer.render_xor_diff_to_view(
+                            &db,
+                            top.id,
+                            ddb,
+                            dtop,
+                            &cam,
+                            &styles,
+                            opts,
+                            &target_view,
+                            target_fmt,
+                            true,
+                        )?
+                    } else {
+                        renderer.render_to_view(
+                            &db,
+                            top.id,
+                            &cam,
+                            &styles,
+                            opts,
+                            &target_view,
+                            target_fmt,
+                            true,
+                        )?
+                    };
+                    frame_times.push(st.timings.total_ms);
+                    samples.push(FrameSample {
+                        frame: f,
+                        dbu_per_pixel: dpp,
+                        cull_ms: st.timings.cull_ms,
+                        upload_ms: st.timings.upload_ms,
+                        raster_ms: st.timings.raster_ms,
+                        composite_ms: st.timings.composite_ms,
+                        total_ms: st.timings.total_ms,
+                        draw_calls: st.draw_calls,
+                        rects_drawn: st.rects_drawn,
+                        lod_quads_drawn: st.lod_quads_drawn,
+                        upload_bytes: st.vram.last_frame_upload_bytes,
+                        deferred_chunks: st.vram.last_frame_deferred_chunks,
+                    });
+                    peak_vram_bytes = peak_vram_bytes.max(st.vram.resident_bytes);
+                    last_evictions = st.vram.evictions;
+                }
+
+                let _ = renderer.render_to_view(
+                    &db,
+                    top.id,
+                    &base_cam,
+                    &styles,
+                    opts,
+                    &target_view,
+                    target_fmt,
+                    true,
+                )?;
+                for t in 0..toggle_frames {
+                    if !styles.layers.is_empty() {
+                        let idx = (t as usize) % styles.layers.len();
+                        styles.layers[idx].visible = !styles.layers[idx].visible;
+                    }
+                    let st = renderer.render_to_view(
+                        &db,
+                        top.id,
+                        &base_cam,
+                        &styles,
+                        opts,
+                        &target_view,
+                        target_fmt,
+                        true,
+                    )?;
+                    toggle_times.push(st.timings.total_ms);
+                }
+                (adapter, backend)
+            } else {
+                for f in 0..frames {
+                    let t = f64::from(f) / f64::from(frames.max(1));
+                    let phase = (t * std::f64::consts::TAU).sin();
+                    let zoom_exp = (t * std::f64::consts::PI).sin().powi(2);
+                    let min_dpp = 0.2f64;
+                    let dpp =
+                        base_cam.dbu_per_pixel * (min_dpp / base_cam.dbu_per_pixel).powf(zoom_exp);
+                    let cx = cx0
+                        + 0.18
+                            * span_x
+                            * (t * 4.0 * std::f64::consts::PI).cos()
+                            * (1.0 - 0.8 * zoom_exp);
+                    let cy = cy0 + 0.18 * span_y * phase * (1.0 - 0.8 * zoom_exp);
+                    let cam = CameraState::new(cx, cy, dpp, width, height);
+
+                    let st = if let (Some(ddb), Some(dtop)) = (diff_db.as_ref(), diff_top) {
+                        let (_, _, st) = render_xor_diff_to_rgba_cpu(
+                            &db, top.id, ddb, dtop, &cam, &styles, opts,
+                        )?;
+                        st
+                    } else {
+                        let (_, st) = render_to_rgba_cpu(&db, top.id, &cam, &styles, opts)?;
+                        st
+                    };
+                    frame_times.push(st.timings.total_ms);
+                    samples.push(FrameSample {
+                        frame: f,
+                        dbu_per_pixel: dpp,
+                        cull_ms: st.timings.cull_ms,
+                        upload_ms: 0.0,
+                        raster_ms: st.timings.raster_ms,
+                        composite_ms: st.timings.composite_ms,
+                        total_ms: st.timings.total_ms,
+                        draw_calls: st.draw_calls,
+                        rects_drawn: st.rects_drawn,
+                        lod_quads_drawn: st.lod_quads_drawn,
+                        upload_bytes: 0,
+                        deferred_chunks: 0,
+                    });
+                }
+
+                for t in 0..toggle_frames {
+                    if !styles.layers.is_empty() {
+                        let idx = (t as usize) % styles.layers.len();
+                        styles.layers[idx].visible = !styles.layers[idx].visible;
+                    }
+                    let (_, st) = render_to_rgba_cpu(&db, top.id, &base_cam, &styles, opts)?;
+                    toggle_times.push(st.timings.total_ms);
+                }
+                (
+                    format!("CPU ({} threads)", rayon::current_num_threads()),
+                    "cpu-rayon".to_owned(),
+                )
+            };
 
             frame_times.sort_by(f64::total_cmp);
             toggle_times.sort_by(f64::total_cmp);
@@ -1409,6 +1689,8 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             let report = BenchReport {
                 schema: "rusteda.v1",
                 file: file.display().to_string(),
+                device_requested: device_choice.name().to_owned(),
+                device_selected: decision.selected.name().to_owned(),
                 adapter,
                 backend,
                 width,
@@ -1428,13 +1710,13 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 vram_evictions: last_evictions,
                 worst_frames: samples,
             };
-            if json {
+            if json || global_json {
                 let text = serde_json::to_string_pretty(&report)?;
                 #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
                 {
                     println!("{text}");
                 }
-            } else {
+            } else if !quiet {
                 #[expect(clippy::print_stdout, reason = "CLI human summary output")]
                 {
                     println!(
@@ -1502,13 +1784,13 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 iou,
                 exact_pixel_match_ratio: exact as f64 / total.max(1) as f64,
             };
-            if json {
+            if json || global_json {
                 let text = serde_json::to_string_pretty(&report)?;
                 #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
                 {
                     println!("{text}");
                 }
-            } else {
+            } else if !quiet {
                 #[expect(clippy::print_stdout, reason = "CLI human summary output")]
                 {
                     println!(
@@ -1594,13 +1876,13 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 let text = serde_json::to_string_pretty(&out.overlay)?;
                 std::fs::write(p, text)?;
             }
-            if json {
+            if json || global_json {
                 let text = serde_json::to_string_pretty(&out.overlay)?;
                 #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
                 {
                     println!("{text}");
                 }
-            } else {
+            } else if !quiet {
                 let ov = &out.overlay;
                 #[expect(clippy::print_stdout, reason = "CLI human summary output")]
                 {

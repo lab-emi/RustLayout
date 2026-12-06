@@ -16,6 +16,8 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 png.workspace = true
+rayon.workspace = true
+rusteda-compute.workspace = true
 rustlayout-app.workspace = true
 rustlayout-core.workspace = true
 rustlayout-db.workspace = true

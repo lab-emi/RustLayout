@@ -210,6 +210,17 @@ mod pod_gpu {
     unsafe impl Pod for XorUniform {}
 }
 
+struct XorDiffCache {
+    width: u32,
+    height: u32,
+    _tex_a: wgpu::Texture,
+    view_a: wgpu::TextureView,
+    _tex_b: wgpu::Texture,
+    view_b: wgpu::TextureView,
+    _ubuf: wgpu::Buffer,
+    bg: wgpu::BindGroup,
+}
+
 /// Pure-Rust `wgpu` IC layout renderer (zero dependency on `winit` or `egui`).
 pub struct LayoutRenderer {
     ctx: GpuContext,
@@ -239,21 +250,31 @@ pub struct LayoutRenderer {
     stipple_count: usize,
     // Storage buffer holding instanced BatchUniforms for SREF/AREF multi-instance rect draws!
     inst_batch_buf: wgpu::Buffer,
+    inst_batch_bg: wgpu::BindGroup,
     inst_batch_capacity: usize,
     // Dynamic uniform ring buffer for per-draw InstanceMeta (rect draws) & BatchUniform (poly draws)
     meta_ring_buf: wgpu::Buffer,
+    meta_bg: wgpu::BindGroup,
     meta_ring_capacity: usize,
     meta_align: u32,
+    meta_staged: Vec<u8>,
     poly_batch_ring_buf: wgpu::Buffer,
+    poly_batch_bg: wgpu::BindGroup,
     poly_batch_ring_capacity: usize,
     poly_batch_align: u32,
+    poly_staged: Vec<u8>,
     hlod_buf: wgpu::Buffer,
+    hlod_bg: wgpu::BindGroup,
     hlod_capacity: usize,
     comp_ring_buf: wgpu::Buffer,
     comp_ring_capacity: usize,
     comp_align: u32,
     comp_res_gen: u64,
     vram: VramPool,
+    vram_tag: u64,
+    vram_b: VramPool,
+    vram_b_tag: u64,
+    xor_cache: Option<XorDiffCache>,
     layer_cache: LayerMaskCache,
 }
 
@@ -619,6 +640,18 @@ impl LayoutRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let meta_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("meta-ring-bg"),
+            layout: &meta_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &meta_ring_buf,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(size_of::<InstanceMeta>() as u64),
+                }),
+            }],
+        });
 
         let inst_batch_capacity = 32_768usize;
         let inst_batch_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -626,6 +659,14 @@ impl LayoutRenderer {
             size: (inst_batch_capacity as u64) * (size_of::<BatchUniform>() as u64),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+        let inst_batch_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("inst-batch-bg"),
+            layout: &batch_storage_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: inst_batch_buf.as_entire_binding(),
+            }],
         });
 
         let poly_batch_align = align_up_u32(size_of::<BatchUniform>() as u32, min_align);
@@ -636,6 +677,18 @@ impl LayoutRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let poly_batch_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("poly-batch-ring-bg"),
+            layout: &batch_uniform_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &poly_batch_ring_buf,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(size_of::<BatchUniform>() as u64),
+                }),
+            }],
+        });
 
         let hlod_capacity = 65_536usize;
         let hlod_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -643,6 +696,14 @@ impl LayoutRenderer {
             size: (hlod_capacity as u64) * (size_of::<HlodQuadGpu>() as u64),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        });
+        let hlod_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hlod-bg"),
+            layout: &hlod_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: hlod_buf.as_entire_binding(),
+            }],
         });
 
         let comp_align = align_up_u32(size_of::<LayerCompositeUniform>() as u32, min_align);
@@ -681,20 +742,30 @@ impl LayoutRenderer {
             stipple_buf,
             stipple_count: 0,
             inst_batch_buf,
+            inst_batch_bg,
             inst_batch_capacity,
             meta_ring_buf,
+            meta_bg,
             meta_ring_capacity,
             meta_align,
+            meta_staged: Vec::new(),
             poly_batch_ring_buf,
+            poly_batch_bg,
             poly_batch_ring_capacity,
             poly_batch_align,
+            poly_staged: Vec::new(),
             hlod_buf,
+            hlod_bg,
             hlod_capacity,
             comp_ring_buf,
             comp_ring_capacity,
             comp_align,
             comp_res_gen: 1,
             vram: VramPool::new(max_vram_mib, 4),
+            vram_tag: 0,
+            vram_b: VramPool::new(max_vram_mib, 4),
+            vram_b_tag: 0,
+            xor_cache: None,
             layer_cache: LayerMaskCache::new(),
         }
     }
@@ -708,6 +779,9 @@ impl LayoutRenderer {
     /// Clears all VRAM caches (call when replacing the active [`LayoutDb`]).
     pub fn reset_caches(&mut self) {
         self.vram.clear();
+        self.vram_tag = 0;
+        self.vram_b.clear();
+        self.vram_b_tag = 0;
         self.layer_cache.clear();
     }
 
@@ -828,6 +902,12 @@ impl LayoutRenderer {
         wait_gpu: bool,
     ) -> Result<RenderStats> {
         let t_frame = Instant::now();
+        let db_tag = layout_db_tag(db);
+        if self.vram_tag != db_tag {
+            self.vram.clear();
+            self.layer_cache.clear();
+            self.vram_tag = db_tag;
+        }
         self.vram.begin_frame();
         self.sync_stipples(styles);
         self.ensure_composite_pipeline(target_format);
@@ -1442,7 +1522,7 @@ impl LayoutRenderer {
                 });
             }
 
-            // Upload instanced BatchUniform storage buffer
+            // Upload instanced BatchUniform storage buffer (rebuilding bind group ONLY on resize!)
             if inst_batches.len() > self.inst_batch_capacity {
                 self.inst_batch_capacity = inst_batches.len().next_power_of_two();
                 self.inst_batch_buf = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1451,6 +1531,17 @@ impl LayoutRenderer {
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                self.inst_batch_bg =
+                    self.ctx
+                        .device
+                        .create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("inst-batch-bg"),
+                            layout: &self.batch_storage_bgl,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: self.inst_batch_buf.as_entire_binding(),
+                            }],
+                        });
             }
             if !inst_batches.is_empty() {
                 self.ctx.queue.write_buffer(
@@ -1459,19 +1550,8 @@ impl LayoutRenderer {
                     bytemuck::cast_slice(&inst_batches),
                 );
             }
-            let inst_batch_bg = self
-                .ctx
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("inst-batch-bg"),
-                    layout: &self.batch_storage_bgl,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.inst_batch_buf.as_entire_binding(),
-                    }],
-                });
 
-            // Upload InstanceMeta dynamic uniform ring
+            // Upload InstanceMeta dynamic uniform ring (reusing staging Vec + cached bind group!)
             if draw_metas.len() > self.meta_ring_capacity {
                 self.meta_ring_capacity = draw_metas.len().next_power_of_two();
                 self.meta_ring_buf = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1480,34 +1560,39 @@ impl LayoutRenderer {
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                self.meta_bg = self
+                    .ctx
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("meta-ring-bg"),
+                        layout: &self.meta_bgl,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &self.meta_ring_buf,
+                                offset: 0,
+                                size: std::num::NonZeroU64::new(size_of::<InstanceMeta>() as u64),
+                            }),
+                        }],
+                    });
             }
             if !draw_metas.is_empty() {
                 let stride = self.meta_align as usize;
-                let mut staged = vec![0u8; draw_metas.len() * stride];
+                let need = draw_metas.len() * stride;
+                if self.meta_staged.len() < need {
+                    self.meta_staged.resize(need, 0);
+                }
                 for (i, m) in draw_metas.iter().enumerate() {
                     let off = i * stride;
-                    staged[off..off + size_of::<InstanceMeta>()]
+                    self.meta_staged[off..off + size_of::<InstanceMeta>()]
                         .copy_from_slice(bytemuck::bytes_of(m));
                 }
-                self.ctx.queue.write_buffer(&self.meta_ring_buf, 0, &staged);
+                self.ctx
+                    .queue
+                    .write_buffer(&self.meta_ring_buf, 0, &self.meta_staged[..need]);
             }
-            let meta_bg = self
-                .ctx
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("meta-ring-bg"),
-                    layout: &self.meta_bgl,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &self.meta_ring_buf,
-                            offset: 0,
-                            size: std::num::NonZeroU64::new(size_of::<InstanceMeta>() as u64),
-                        }),
-                    }],
-                });
 
-            // Upload poly/edge BatchUniform dynamic ring
+            // Upload poly/edge BatchUniform dynamic ring (reusing staging Vec + cached bind group!)
             if poly_batches.len() > self.poly_batch_ring_capacity {
                 self.poly_batch_ring_capacity = poly_batches.len().next_power_of_two();
                 self.poly_batch_ring_buf = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1516,36 +1601,43 @@ impl LayoutRenderer {
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                self.poly_batch_bg =
+                    self.ctx
+                        .device
+                        .create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("poly-batch-ring-bg"),
+                            layout: &self.batch_uniform_bgl,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: &self.poly_batch_ring_buf,
+                                    offset: 0,
+                                    size: std::num::NonZeroU64::new(
+                                        size_of::<BatchUniform>() as u64
+                                    ),
+                                }),
+                            }],
+                        });
             }
             if !poly_batches.is_empty() {
                 let stride = self.poly_batch_align as usize;
-                let mut staged = vec![0u8; poly_batches.len() * stride];
+                let need = poly_batches.len() * stride;
+                if self.poly_staged.len() < need {
+                    self.poly_staged.resize(need, 0);
+                }
                 for (i, b) in poly_batches.iter().enumerate() {
                     let off = i * stride;
-                    staged[off..off + size_of::<BatchUniform>()]
+                    self.poly_staged[off..off + size_of::<BatchUniform>()]
                         .copy_from_slice(bytemuck::bytes_of(b));
                 }
-                self.ctx
-                    .queue
-                    .write_buffer(&self.poly_batch_ring_buf, 0, &staged);
+                self.ctx.queue.write_buffer(
+                    &self.poly_batch_ring_buf,
+                    0,
+                    &self.poly_staged[..need],
+                );
             }
-            let poly_batch_bg = self
-                .ctx
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("poly-batch-ring-bg"),
-                    layout: &self.batch_uniform_bgl,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &self.poly_batch_ring_buf,
-                            offset: 0,
-                            size: std::num::NonZeroU64::new(size_of::<BatchUniform>() as u64),
-                        }),
-                    }],
-                });
 
-            // Upload HLOD buffer
+            // Upload HLOD buffer (rebuilding bind group ONLY on resize!)
             if all_hlod.len() > self.hlod_capacity {
                 self.hlod_capacity = all_hlod.len().next_power_of_two();
                 self.hlod_buf = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1554,23 +1646,23 @@ impl LayoutRenderer {
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
+                self.hlod_bg = self
+                    .ctx
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("hlod-bg"),
+                        layout: &self.hlod_bgl,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.hlod_buf.as_entire_binding(),
+                        }],
+                    });
             }
             if !all_hlod.is_empty() {
                 self.ctx
                     .queue
                     .write_buffer(&self.hlod_buf, 0, bytemuck::cast_slice(&all_hlod));
             }
-            let hlod_bg = self
-                .ctx
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("hlod-bg"),
-                    layout: &self.hlod_bgl,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.hlod_buf.as_entire_binding(),
-                    }],
-                });
             stats.timings.upload_ms += t_upload.elapsed().as_secs_f64() * 1000.0;
 
             let t_raster = Instant::now();
@@ -1620,10 +1712,10 @@ impl LayoutRenderer {
                     if !prep.rect_draws.is_empty() {
                         rpass.set_pipeline(&self.rect_mask_pipeline);
                         rpass.set_bind_group(0, &self.camera_bg, &[]);
-                        rpass.set_bind_group(2, &inst_batch_bg, &[]);
+                        rpass.set_bind_group(2, &self.inst_batch_bg, &[]);
                         for (slab_bg, meta_slot, inst_count) in &prep.rect_draws {
                             rpass.set_bind_group(1, slab_bg.as_ref(), &[]);
-                            rpass.set_bind_group(3, &meta_bg, &[meta_slot * self.meta_align]);
+                            rpass.set_bind_group(3, &self.meta_bg, &[meta_slot * self.meta_align]);
                             rpass.draw(0..6, 0..*inst_count);
                             stats.draw_calls += 1;
                         }
@@ -1636,7 +1728,7 @@ impl LayoutRenderer {
                             rpass.set_bind_group(1, poly_bg.as_ref(), &[]);
                             rpass.set_bind_group(
                                 2,
-                                &poly_batch_bg,
+                                &self.poly_batch_bg,
                                 &[batch_slot * self.poly_batch_align],
                             );
                             rpass.draw(0..*idx_count, 0..1);
@@ -1651,7 +1743,7 @@ impl LayoutRenderer {
                             rpass.set_bind_group(1, edge_bg.as_ref(), &[]);
                             rpass.set_bind_group(
                                 2,
-                                &poly_batch_bg,
+                                &self.poly_batch_bg,
                                 &[batch_slot * self.poly_batch_align],
                             );
                             rpass.draw(0..6, 0..*edge_count);
@@ -1662,7 +1754,7 @@ impl LayoutRenderer {
                     if prep.hlod_range.1 > 0 {
                         rpass.set_pipeline(&self.hlod_mask_pipeline);
                         rpass.set_bind_group(0, &self.camera_bg, &[]);
-                        rpass.set_bind_group(1, &hlod_bg, &[]);
+                        rpass.set_bind_group(1, &self.hlod_bg, &[]);
                         rpass.draw(
                             0..6,
                             prep.hlod_range.0..(prep.hlod_range.0 + prep.hlod_range.1),
@@ -1942,87 +2034,115 @@ impl LayoutRenderer {
             ..options
         };
 
-        let make_tex = |label: &str| {
-            self.ctx.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: mask_fmt,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-        };
-        let tex_a = make_tex("xor-mask-a");
-        let view_a = tex_a.create_view(&wgpu::TextureViewDescriptor::default());
-        let tex_b = make_tex("xor-mask-b");
-        let view_b = tex_b.create_view(&wgpu::TextureViewDescriptor::default());
+        let need_rebuild = !matches!(
+            &self.xor_cache,
+            Some(c) if c.width == w && c.height == h
+        );
+        if need_rebuild {
+            let make_tex = |label: &str| {
+                self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: mask_fmt,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+            };
+            let tex_a = make_tex("xor-mask-a");
+            let view_a = tex_a.create_view(&wgpu::TextureViewDescriptor::default());
+            let tex_b = make_tex("xor-mask-b");
+            let view_b = tex_b.create_view(&wgpu::TextureViewDescriptor::default());
+            let xor_u = XorUniform {
+                color_a_only: Rgba8::SIGNAL_FORGE_COPPER.to_f32_array(),
+                color_b_only: Rgba8::SIGNAL_FORGE_MINT.to_f32_array(),
+                color_both: Rgba8::rgba(0x40, 0x50, 0x60, 0xB0).to_f32_array(),
+            };
+            let ubuf = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("xor-u"),
+                size: size_of::<XorUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.ctx
+                .queue
+                .write_buffer(&ubuf, 0, bytemuck::bytes_of(&xor_u));
+            let bg = self
+                .ctx
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("xor-bg"),
+                    layout: &self.xor_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view_a),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&view_b),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: ubuf.as_entire_binding(),
+                        },
+                    ],
+                });
+            self.xor_cache = Some(XorDiffCache {
+                width: w,
+                height: h,
+                _tex_a: tex_a,
+                view_a,
+                _tex_b: tex_b,
+                view_b,
+                _ubuf: ubuf,
+                bg,
+            });
+        }
 
-        self.vram.clear();
+        // Borrow cached offscreen views cleanly by temporarily taking xor_cache (zero GPU allocs!).
+        let cache = self.xor_cache.take().expect("xor cache initialized");
         let mut stats_a = self.render_to_view(
             db_a,
             root_a,
             camera,
             &white_styles,
             mask_opts,
-            &view_a,
+            &cache.view_a,
             mask_fmt,
             false,
         )?;
-        self.vram.clear();
-        let stats_b = self.render_to_view(
+        // Swap to dedicated vram_b pool so layout A and layout B BOTH stay cached in VRAM!
+        std::mem::swap(&mut self.vram, &mut self.vram_b);
+        std::mem::swap(&mut self.vram_tag, &mut self.vram_b_tag);
+        let res_b = self.render_to_view(
             db_b,
             root_b,
             camera,
             &white_styles,
             mask_opts,
-            &view_b,
+            &cache.view_b,
             mask_fmt,
             false,
-        )?;
+        );
+        std::mem::swap(&mut self.vram, &mut self.vram_b);
+        std::mem::swap(&mut self.vram_tag, &mut self.vram_b_tag);
+        let stats_b = match res_b {
+            Ok(s) => s,
+            Err(e) => {
+                self.xor_cache = Some(cache);
+                return Err(e);
+            }
+        };
 
         self.ensure_xor_pipeline(target_format);
-        let xor_u = XorUniform {
-            color_a_only: Rgba8::SIGNAL_FORGE_COPPER.to_f32_array(),
-            color_b_only: Rgba8::SIGNAL_FORGE_MINT.to_f32_array(),
-            color_both: Rgba8::rgba(0x40, 0x50, 0x60, 0xB0).to_f32_array(),
-        };
-        let ubuf = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("xor-u"),
-            size: size_of::<XorUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.ctx
-            .queue
-            .write_buffer(&ubuf, 0, bytemuck::bytes_of(&xor_u));
-        let bg = self
-            .ctx
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("xor-bg"),
-                layout: &self.xor_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view_a),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&view_b),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: ubuf.as_entire_binding(),
-                    },
-                ],
-            });
 
         let bg_c = styles.background.to_f32_array();
         let mut encoder = self
@@ -2054,9 +2174,10 @@ impl LayoutRenderer {
                 multiview_mask: None,
             });
             rpass.set_pipeline(self.xor_pipelines.get(&target_format).expect("xor pipe"));
-            rpass.set_bind_group(0, &bg, &[]);
+            rpass.set_bind_group(0, &cache.bg, &[]);
             rpass.draw(0..3, 0..1);
         }
+        self.xor_cache = Some(cache);
         let sub = self.ctx.queue.submit(Some(encoder.finish()));
         if wait_gpu {
             let _ = self.ctx.device.poll(wgpu::PollType::Wait {
@@ -2194,6 +2315,27 @@ impl LayoutRenderer {
         readback.unmap();
         Ok(out)
     }
+}
+
+#[inline]
+fn layout_db_tag(db: &LayoutDb) -> u64 {
+    let mut h = (std::ptr::from_ref(db) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h ^= (db.rects.as_slice().as_ptr() as u64).rotate_left(13);
+    h ^= (db.rects.len() as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= db.source_bytes.rotate_left(29);
+    h ^= (db.cells.len() as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+    if let Some(first) = db.rects.as_slice().first() {
+        h ^= (first.min_x as u64)
+            ^ ((first.min_y as u64).rotate_left(16))
+            ^ ((first.max_x as u64).rotate_left(32))
+            ^ ((first.max_y as u64).rotate_left(48));
+    }
+    if let Some(last) = db.rects.as_slice().last() {
+        h ^= ((last.min_x as u64).rotate_left(7))
+            ^ ((last.max_x as u64).rotate_left(23))
+            ^ ((last.max_y as u64).rotate_left(41));
+    }
+    if h == 0 { 1 } else { h }
 }
 
 /// Writes an `RGBA8` buffer as a fast lossless PNG file using pure-Rust `png`.
