@@ -103,12 +103,12 @@ Examples:
   rustlayout pex chip.gds --pdk ihp-sg13g2 --out-spef chip.spef"
 )]
 struct Cli {
-    /// Compute accelerator (`cpu` default, `gpu`, `auto`, `metal`, `cuda`).
+    /// Compute accelerator (`auto` default, `cpu`, `gpu`, `metal`, `cuda`).
     #[arg(
         long,
         global = true,
         value_enum,
-        default_value_t = DeviceArg::Cpu,
+        default_value_t = DeviceArg::Auto,
         env = DEVICE_ENV_VAR
     )]
     device: DeviceArg,
@@ -733,7 +733,7 @@ fn render_diff_png(
         }
     }
 
-    let decision = choose_render_device(
+    let mut decision = choose_render_device(
         device,
         TaskKind::LayoutXorDiff,
         width,
@@ -744,8 +744,21 @@ fn render_diff_png(
         verbose,
     )?;
 
-    let (rgba, diff_pixels, render_stats) = if decision.uses_gpu() {
-        let ctx = GpuContext::new_headless()?;
+    let gpu_ctx = if decision.uses_gpu() {
+        match GpuContext::new_headless() {
+            Ok(ctx) => Some(ctx),
+            Err(_) if device.allows_cpu_fallback() => {
+                decision.selected = rusteda_compute::BackendKind::Cpu;
+                decision.reason = "gpu_adapter_unavailable_fallback_to_cpu".into();
+                None
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        None
+    };
+
+    let (rgba, diff_pixels, render_stats) = if let Some(ctx) = gpu_ctx {
         let mut renderer = LayoutRenderer::new(ctx, 1024);
         renderer.render_xor_diff_to_rgba(
             a,
@@ -1264,7 +1277,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 styles.set_all_solid();
             }
 
-            let decision = choose_render_device(
+            let mut decision = choose_render_device(
                 device_choice,
                 TaskKind::LayoutRender,
                 width,
@@ -1281,8 +1294,20 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 enable_layer_cache: false,
                 ..RenderOptions::exact_headless()
             };
-            let (adapter, backend, render_stats, overlay_stats) = if decision.uses_gpu() {
-                let ctx = GpuContext::new_headless()?;
+            let gpu_ctx = if decision.uses_gpu() {
+                match GpuContext::new_headless() {
+                    Ok(ctx) => Some(ctx),
+                    Err(_) if device_choice.allows_cpu_fallback() => {
+                        decision.selected = rusteda_compute::BackendKind::Cpu;
+                        decision.reason = "gpu_adapter_unavailable_fallback_to_cpu".into();
+                        None
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            } else {
+                None
+            };
+            let (adapter, backend, render_stats, overlay_stats) = if let Some(ctx) = gpu_ctx {
                 let adapter = ctx.capabilities.adapter_name.clone();
                 let backend = ctx.capabilities.backend.clone();
                 let mut renderer = LayoutRenderer::new(ctx, max_vram_mib);
@@ -1475,7 +1500,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 TaskKind::LayoutRender
             };
             let bench_shapes = db.total_rects() + diff_db.as_ref().map_or(0, LayoutDb::total_rects);
-            let decision = choose_render_device(
+            let mut decision = choose_render_device(
                 device_choice,
                 bench_task,
                 width,
@@ -1502,8 +1527,20 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let mut peak_vram_bytes = 0u64;
             let mut last_evictions = 0u64;
 
-            let (adapter, backend) = if decision.uses_gpu() {
-                let ctx = GpuContext::new_headless()?;
+            let gpu_ctx = if decision.uses_gpu() {
+                match GpuContext::new_headless() {
+                    Ok(ctx) => Some(ctx),
+                    Err(_) if device_choice.allows_cpu_fallback() => {
+                        decision.selected = rusteda_compute::BackendKind::Cpu;
+                        decision.reason = "gpu_adapter_unavailable_fallback_to_cpu".into();
+                        None
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            } else {
+                None
+            };
+            let (adapter, backend) = if let Some(ctx) = gpu_ctx {
                 let adapter = ctx.capabilities.adapter_name.clone();
                 let backend = ctx.capabilities.backend.clone();
                 let target_fmt = wgpu::TextureFormat::Rgba8Unorm;
