@@ -22,7 +22,7 @@
 
 Legacy IC layout viewers stall for seconds on multi-gigabyte tapeout files, drop frames on Retina displays, treat laptop trackpads like scroll-wheel mice, and carry heavy C++/Qt/Python stacks. **RustLayout** is built from scratch in **100% pure Rust** (`#![deny(unsafe_code)]`, zero C/C++ FFI) around modern `wgpu` GPU rendering and human-first desktop ergonomics:
 
-- **Ultra-High-Performance GPU Rendering (120–400+ FPS on GB-Scale Chips)**: Vertex-pulled `16 B/rect` storage slabs, 32-bit Hilbert spatial sorting, 128-byte 4-wide `BvhNode4` with non-inflating density HLOD, native GPU `SREF`/`AREF` instancing, and per-layer `RG8Unorm` mask caching deliver **2.50–2.82 ms P50 (354–400 FPS)** at Retina `3024×1964` on 1–2 GiB layouts, **`< 1.7 ms` instant layer toggles**, GPU pan tile-shift, and hard-capped LRU VRAM streaming (`≤ 512 MiB` even on 5 GiB reticles).
+- **Ultra-High-Performance GPU Rendering (120–400+ FPS) + Pure-Rust Rayon CPU Rasterizer & `--device auto`**: Vertex-pulled `16 B/rect` storage slabs, 32-bit Hilbert spatial sorting, 128-byte 4-wide `BvhNode4` with non-inflating density HLOD, native GPU `SREF`/`AREF` instancing, per-layer `RG8Unorm` mask caching, and cached BindGroups / `XorDiffCache` deliver **2.50–2.82 ms P50 (354–400 FPS)** at Retina `3024×1964` on 1–2 GiB layouts (**4.68×** frame render and **11.1×** layer toggle vs 12T CPU on `aes128` 3K), **`< 1.7 ms` instant layer toggles**, GPU pan tile-shift, and hard-capped LRU VRAM streaming (`≤ 512 MiB` even on 5 GiB reticles). For single-frame headless CLI `render` and GPU-less CI hosts, a built-in **Rayon multi-threaded CPU rasterizer** (`cpu_raster.rs`, **98.87% IoU** vs Metal) finishes in **`69.2 ms`** vs `231.8 ms` cold GPU (**3.2× faster** by avoiding GPU cold-init); `--device auto` (default, honoring `$RUSTEDA_DEVICE`) automatically picks CPU for single-frame `render` and Metal/Vulkan GPU for multi-frame `bench`/`view`, falling back safely to CPU whenever no GPU adapter is present.
 - **Native Multi-Touch Trackpad & Modern CAD Ergonomics**: Built directly on `winit` + `wgpu` + `egui_dock` with **cursor-anchored macOS trackpad pinch-to-zoom**, buttery smooth two-finger pan/scroll with exponential camera damping, crisp HiDPI/Retina scaling, **0% idle CPU/GPU (`ControlFlow::Wait`)**, a full desktop menu bar (`File`, `Edit`, `View`, `Layers`, `Tools`, `Diff`, `Window`, `Help`) with native OS file/export dialogs, recent files, magnetic corner/midpoint/edge-snapping rulers, and familiar KLayout hotkeys (`F`, `G`, `R`, `S`, `Z`, `0..9`, `*`, `[`/`]`, `Cmd/Ctrl+K`).
 - **5–13× Faster Multi-Format Parsing & `0.048 ms` Zero-Copy Reopen**: Two-phase parallel `pread` GDSII ingestion (keeping peak RAM at **0.49×–0.61× file size**), pure-Rust `.gds.gz` decompression, and a clean-room **SEMI P39 OASIS (`.oas`)** parser with parallel `CBLOCK` inflation and unexpanded `AREF` mapping. Save once to a 64-byte-aligned `.rlay` cache to reopen a **2 GiB chip in `0.048 ms`** and a **5 GiB chip in `0.184 ms`**.
 - **Exact-DBU Geometric XOR (`--exact-dbu`) & `66.9 FPS` GPU Visual Diff**: Exact scanline geometric XOR catches **20 / 20** KLayout-verified mutants with exact `DBU²` area parity (`0.246 s` on `100 MiB` perturbed SoC), complementing live GPU visual diff (`A \ B` Copper, `B \ A` Mint) at **66.9 FPS** on Retina 3K with `1.00000` IoU at `100 nm` zoom across `±500 mm` wafers (`±10⁹` DBU).
@@ -48,8 +48,9 @@ All measurements come from paired quiet-host runs on Apple M6 (12 cores, 32 GiB 
 | **`flat_fill_2gb`** 600-frame Retina (`3024×1964`) | 2.0 GiB | **2.82 ms** P50 (**354 FPS**) / **8.37 ms** P95 | — | **1.53 ms** layer toggle · 137 MiB VRAM |
 | **`hier_sram_1gb`** 600-frame Retina (`3024×1964`) | 1.0 GiB | **2.50 ms** P50 (**400 FPS**) / **8.56 ms** P95 | — | **1.64 ms** layer toggle · 73 MiB VRAM |
 | **`mega_5gb`** 1,000-frame Retina (`512 MiB` cap) | 5.0 GiB | **1.25 ms** P50 (**800 FPS**) / **1.93 ms** P95 | — | Strictly **≤ 512 MiB** VRAM |
-| **`soc_100mb`** Retina GPU Visual XOR Diff | 100 MiB | **14.95 ms** P50 (**66.9 FPS**) | — | **1-DBU exact** perturbation detection |
-| **Exact-DBU Geometric XOR (`--exact-dbu`)** | 20 mutants + 100 MiB | **20 / 20 caught** (`0.246 s` 100 MiB) | KLayout 0.30.13 XOR | **Exact `DBU²` area parity** |
+| **`soc_100mb` / `rv32` Retina GPU Visual XOR Diff** | 100 MiB / rv32 | **14.95 ms** (`soc_100mb`) / **5.83 ms** (`rv32` cached) | — | **1.92× P50 & 3.77× max tail reduction** via `XorDiffCache`; **1-DBU exact** |
+| **Headless Single-Frame `render` (`--device auto`)** | Real PDK GDS | **69.2 ms** (12T Rayon CPU) vs `231.8 ms` cold GPU | `98.87%` IoU vs Metal | **3.2× faster** cold single-frame; auto-switches to Metal on multi-frame `bench` |
+| **Exact-DBU Geometric XOR (`--exact-dbu`)** | 20 mutants + 100 MiB | **20 / 20 caught** (`0.246 s` 100 MiB) | KLayout 0.30.13 XOR | **Exact `DBU²` area parity** (`--fail-on-diff` CI exit code) |
 | **Headless 4K Render + `rustlayout.overlay.v1`** | Real PDK GDS | **55.1 ms** 4K + overlay composite | KLayout render | **DRC / LVS / IR-drop heatmaps** |
 
 ---
@@ -67,9 +68,9 @@ All measurements come from paired quiet-host runs on Apple M6 (12 cores, 32 GiB 
 | `rustlayout-gds` | Parallel `pread`/`mmap` GDSII parser, `.gds.gz` decompression, clean-room SEMI P39 OASIS parser (`CBLOCK` parallel inflate, unexpanded `AREF`s), cyclic DAG guard. |
 | `rustlayout-db` | SoA geometry arenas, 32-bit Hilbert spatial sorting, 128-byte 4-wide `BvhNode4` HLOD, O(1) `AREF` frustum clamping, hierarchical picker, `.rlay` mmap cache. |
 | `rustlayout-style` | KLayout `.lyp` XML reader/writer, 32×32 GPU stipple catalog, Signal Forge v2 & open-PDK presets (`SKY130A`, `IHP SG13G2`, `GF180MCU D`). |
-| `rustlayout-render` | GUI-agnostic `wgpu` engine (headless PNG & embeddable via `GpuContext::from_external`), 16-bit integer-split WGSL shaders, compute culler, LRU VRAM pool, per-layer mask cache, pan tile-shift, XOR diff. |
+| `rustlayout-render` | GUI-agnostic `wgpu` engine (headless PNG & embeddable via `GpuContext::from_external`), 16-bit integer-split WGSL shaders, compute culler, LRU VRAM pool, per-layer mask & BindGroup cache, `XorDiffCache`, pan tile-shift, and Rayon multi-threaded CPU rasterizer (`cpu_raster.rs`). |
 | `rustlayout-app` | `winit` + `wgpu` + `egui` + `egui_dock` Signal Forge v2 desktop workbench: menu bar, native file dialogs, trackpad pinch-zoom, 100k+ virtualized cell tree, magnetic rulers, bookmarks, `--watch-focus` cross-probing. |
-| `rustlayout-cli` | Unified `rustlayout` CLI (`view`, `info`, `query`, `cache`, `render`, `diff`, `bench`, `png-iou`) with `rusteda.v1` JSON output. |
+| `rustlayout-cli` | Unified `rustlayout` CLI (`view`, `info`, `query`, `cache`, `render`, `diff`, `bench`, `png-iou`, `pex`) with global `--device <auto|cpu|gpu|metal|cuda>` (default `auto`), `--threads 0`, `--format <text|json>`, and `rusteda.v1` JSON output. |
 | `rustlayout-benchgen` | Deterministic canonical, hostile-fuzz, and multi-GB synthetic GDSII stress suite generator. |
 
 See [Architecture](docs/architecture.md) for the full design breakdown.
@@ -99,14 +100,14 @@ cargo build --release -p rustlayout-cli
 # Build a zero-copy .rlay spatial cache for < 1 ms subsequent opens
 ./target/release/rustlayout cache build chip.gds --out chip.rlay --json
 
-# Headless 4K PNG export (exact geometry or HLOD-accelerated)
-./target/release/rustlayout render chip.gds --out chip_4k.png --width 3840 --height 2160 --preset sky130a
+# Headless 4K PNG export (--device auto picks fast Rayon CPU for single-frame render, or pass --device gpu)
+./target/release/rustlayout render chip.gds --out chip_4k.png --width 3840 --height 2160 --preset sky130a --device auto
 
-# Headless GPU Visual XOR Diff (A \ B Copper, B \ A Mint)
-./target/release/rustlayout diff rev_a.gds rev_b.gds --out xor.png --width 2048 --height 2048 --json
+# Headless Visual & Exact-DBU XOR Diff (with CI --fail-on-diff exit code)
+./target/release/rustlayout diff rev_a.gds rev_b.gds --exact-dbu --out xor.png --width 2048 --height 2048 --fail-on-diff --format json
 
-# Scripted Retina 3024x1964 GPU flythrough & layer-toggle benchmark
-./target/release/rustlayout bench chip.rlay --frames 600 --width 3024 --height 1964 --max-vram-mib 512 --json
+# Scripted Retina 3024x1964 GPU flythrough & layer-toggle benchmark (--device auto selects Metal/Vulkan GPU)
+./target/release/rustlayout bench chip.rlay --frames 600 --width 3024 --height 1964 --max-vram-mib 512 --device auto --format json
 ```
 
 ---
