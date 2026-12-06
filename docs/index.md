@@ -1,6 +1,11 @@
+---
+title: RustLayout — Pure-Rust GPU GDSII/OASIS Layout Viewer, Exact-DBU XOR & Overlays
+description: Clean-room pure-Rust wgpu GDSII/OASIS IC layout viewer (KLayout viewer/XOR alternative): 120-400+ FPS Retina GPU rendering, 0.048 ms .rlay cache, 20/20 KLayout-parity exact-DBU XOR, and DRC/LVS/IR-drop heatmap overlays.
+---
+
 # RustLayout
 
-Clean-room, 100% pure-Rust, GPU-accelerated **GDSII / `.gds.gz` / SEMI P39 OASIS** IC layout viewer, zero-copy `.rlay` spatial cache, and real-time GPU Visual XOR Diff toolkit.
+Clean-room, 100% pure-Rust, GPU-accelerated **GDSII / `.gds.gz` / SEMI P39 OASIS** IC layout viewer, zero-copy `.rlay` spatial cache, **exact-DBU geometric XOR verifier** (`20/20` KLayout mutants), **55 ms 4K renderer**, and **`rustlayout.overlay.v1`** signoff heatmap compositor.
 
 [All RustEDA modules](https://lab-emi.github.io/RustEDA/) · [Benchmarks](benchmarks.md) · [Architecture](architecture.md) · [Repository](https://github.com/lab-emi/RustLayout)
 
@@ -11,10 +16,10 @@ Clean-room, 100% pure-Rust, GPU-accelerated **GDSII / `.gds.gz` / SEMI P39 OASIS
 ## Key Capabilities
 
 - **120–400+ FPS Retina GPU rendering**: Vertex-pulled `16 B/rect` storage buffers, Hilbert 4-wide `BvhNode4` HLOD, native GPU `SREF`/`AREF` instancing, `< 1.7 ms` per-layer cached visibility/color toggles, GPU pan tile-shift, and hard-capped LRU VRAM streaming (`≤ 512 MiB` even on 5 GiB layouts).
-- **Native multi-touch trackpad & desktop CAD UX**: Cursor-anchored macOS trackpad pinch-to-zoom, smooth scroll/pan damping, crisp HiDPI rendering, 0% idle CPU/GPU (`ControlFlow::Wait`), full desktop menu bar (`File`, `Edit`, `View`, `Layers`, `Tools`, `Diff`, `Window`, `Help`) with native OS file/export dialogs, recent files, magnetic corner/midpoint/edge-snapping rulers, and KLayout hotkeys.
+- **Exact-DBU Geometric XOR (`--exact-dbu`) & `rustlayout.overlay.v1` Signoff Heatmaps**: Catches **20 / 20** KLayout-verified mutants with exact `DBU²` area parity (`0.246 s` on `100 MiB` perturbed SoC), renders headless 4K PNGs in **55.1 ms**, and composites DRC (`RustDRC`), LVS (`RustLVS`), IR-drop/EM (`RustROAD`), and parasitic (`RustRCX`) heatmaps directly onto GDSII/OASIS.
+- **Native multi-touch trackpad & desktop CAD UX**: Cursor-anchored macOS trackpad pinch-to-zoom, smooth scroll/pan damping, crisp HiDPI rendering, 0% idle CPU/GPU (`ControlFlow::Wait`), full desktop menu bar (`File`, `Edit`, `View`, `Layers`, `Tools`, `Diff`, `Window`, `Help`), magnetic corner/midpoint/edge-snapping rulers, and KLayout hotkeys.
 - **5–13× faster multi-format ingestion & `0.048 ms` zero-copy reopen**: Parallel `pread` GDSII (0.49×–0.61× RAM), pure-Rust `.gds.gz`, clean-room SEMI P39 OASIS (`.oas`) with parallel `CBLOCK` inflation, and 64-byte-aligned `.rlay` mmap spatial caches.
-- **Real-time `66.9 FPS` GPU Visual XOR Diff & cross-probing**: Live dual-layout `A \ B` Copper / `B \ A` Mint diffing with 1-DBU perturbation jump-lists, KLayout `.lyp` XML import/export, open-PDK presets (`SKY130A`, `IHP SG13G2`, `GF180MCU D`), and `--watch-focus <json>` cross-probing from `RustEDA`, `RustROAD`, and `RustSTA`.
-- **100% pure Rust, zero C/C++ FFI**: Workspace-wide `#![deny(unsafe_code)]`, explicit hostile-input resource caps, verified 100% geometric parity vs. KLayout 0.30.13, and zero panics across 800+ mutated GDS/OASIS fuzz cases.
+- **100% pure Rust, zero C/C++ FFI**: Workspace-wide `#![deny(unsafe_code)]`, explicit hostile-input resource caps, shared with `RustDRC`, verified 100% geometric parity vs. KLayout 0.30.13, and zero panics across 800+ mutated GDS/OASIS fuzz cases.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/rustlayout-banner.svg">

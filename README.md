@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <strong>Clean-room, 100% pure-Rust, GPU-accelerated GDSII / OASIS IC layout viewer &amp; visual XOR diff toolkit.</strong><br>
-  120–400+ FPS Retina GPU rendering · Native multi-touch trackpad pinch-zoom · 0.048 ms zero-copy <code>.rlay</code> cache · Zero C/C++ FFI<br><br>
+  <strong>Clean-room, 100% pure-Rust, GPU-accelerated GDSII / OASIS IC layout viewer, exact-DBU geometric XOR verifier &amp; signoff heatmap overlay engine (KLayout viewer/XOR alternative).</strong><br>
+  120–400+ FPS Retina GPU rendering · 55 ms 4K headless render · 20/20 KLayout-verified exact-DBU XOR · 0.048 ms <code>.rlay</code> cache · Zero C/C++ FFI<br><br>
   <a href="https://lab-emi.github.io/RustEDA/modules/rustlayout/">Documentation</a> ·
   <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
   <a href="docs/benchmarks.md">Benchmarks</a> ·
@@ -25,8 +25,9 @@ Legacy IC layout viewers stall for seconds on multi-gigabyte tapeout files, drop
 - **Ultra-High-Performance GPU Rendering (120–400+ FPS on GB-Scale Chips)**: Vertex-pulled `16 B/rect` storage slabs, 32-bit Hilbert spatial sorting, 128-byte 4-wide `BvhNode4` with non-inflating density HLOD, native GPU `SREF`/`AREF` instancing, and per-layer `RG8Unorm` mask caching deliver **2.50–2.82 ms P50 (354–400 FPS)** at Retina `3024×1964` on 1–2 GiB layouts, **`< 1.7 ms` instant layer toggles**, GPU pan tile-shift, and hard-capped LRU VRAM streaming (`≤ 512 MiB` even on 5 GiB reticles).
 - **Native Multi-Touch Trackpad & Modern CAD Ergonomics**: Built directly on `winit` + `wgpu` + `egui_dock` with **cursor-anchored macOS trackpad pinch-to-zoom**, buttery smooth two-finger pan/scroll with exponential camera damping, crisp HiDPI/Retina scaling, **0% idle CPU/GPU (`ControlFlow::Wait`)**, a full desktop menu bar (`File`, `Edit`, `View`, `Layers`, `Tools`, `Diff`, `Window`, `Help`) with native OS file/export dialogs, recent files, magnetic corner/midpoint/edge-snapping rulers, and familiar KLayout hotkeys (`F`, `G`, `R`, `S`, `Z`, `0..9`, `*`, `[`/`]`, `Cmd/Ctrl+K`).
 - **5–13× Faster Multi-Format Parsing & `0.048 ms` Zero-Copy Reopen**: Two-phase parallel `pread` GDSII ingestion (keeping peak RAM at **0.49×–0.61× file size**), pure-Rust `.gds.gz` decompression, and a clean-room **SEMI P39 OASIS (`.oas`)** parser with parallel `CBLOCK` inflation and unexpanded `AREF` mapping. Save once to a 64-byte-aligned `.rlay` cache to reopen a **2 GiB chip in `0.048 ms`** and a **5 GiB chip in `0.184 ms`**.
-- **Sub-Nanometer Precision & Real-Time `66.9 FPS` GPU Visual XOR Diff**: Camera-relative 16-bit integer-split WGSL vertex math achieves **`1.00000` raw IoU** at `100 nm` zoom across `±500 mm` wafers (`±10⁹` DBU) with zero `f32` jitter. Compare two tapeout revisions live on GPU (`A \ B` Copper, `B \ A` Mint) at **66.9 FPS** on Retina 3K with exact 1-DBU perturbation jump-lists and `--watch-focus <json>` cross-probing from `RustEDA`, `RustROAD`, and `RustSTA`.
-- **Full KLayout `.lyp` Fidelity & Safety by Construction**: Parses and exports KLayout `.lyp` XML with 32×32 screen-space stipple bitmasks plus built-in open-PDK presets (`SKY130A`, `IHP SG13G2`, `GF180MCU D`). Verified **100% geometric parity vs. KLayout 0.30.13** across canonical fixtures and all three foundry PDKs, with zero panics across 800+ mutated GDS/OASIS fuzz cases.
+- **Exact-DBU Geometric XOR (`--exact-dbu`) & `66.9 FPS` GPU Visual Diff**: Exact scanline geometric XOR catches **20 / 20** KLayout-verified mutants with exact `DBU²` area parity (`0.246 s` on `100 MiB` perturbed SoC), complementing live GPU visual diff (`A \ B` Copper, `B \ A` Mint) at **66.9 FPS** on Retina 3K with `1.00000` IoU at `100 nm` zoom across `±500 mm` wafers (`±10⁹` DBU).
+- **Signoff Heatmap & Violation Overlay Compositing (`rustlayout.overlay.v1`)**: Renders headless 4K chip PNGs in **55.1 ms** and composites DRC markers (`RustDRC`), LVS mismatch coordinates (`RustLVS`), IR-drop/EM heatmaps (`RustROAD`), and parasitic hotspots (`RustRCX`) directly onto GDSII/OASIS layouts, with `--watch-focus <json>` cross-probing from `RustEDA`.
+- **Full KLayout `.lyp` Fidelity, `RustDRC` Shared Foundation & Safety by Construction**: Parses and exports KLayout `.lyp` XML with 32×32 screen-space stipple bitmasks plus built-in open-PDK presets (`SKY130A`, `IHP SG13G2`, `GF180MCU D`). Its `rustlayout-core` and `rustlayout-gds` crates also power `RustDRC`'s exact-DBU layout ingestion. Verified **100% geometric parity vs. KLayout 0.30.13** with zero panics across 800+ mutated GDS/OASIS fuzz cases.
 
 ---
 
@@ -48,6 +49,8 @@ All measurements come from paired quiet-host runs on Apple M6 (12 cores, 32 GiB 
 | **`hier_sram_1gb`** 600-frame Retina (`3024×1964`) | 1.0 GiB | **2.50 ms** P50 (**400 FPS**) / **8.56 ms** P95 | — | **1.64 ms** layer toggle · 73 MiB VRAM |
 | **`mega_5gb`** 1,000-frame Retina (`512 MiB` cap) | 5.0 GiB | **1.25 ms** P50 (**800 FPS**) / **1.93 ms** P95 | — | Strictly **≤ 512 MiB** VRAM |
 | **`soc_100mb`** Retina GPU Visual XOR Diff | 100 MiB | **14.95 ms** P50 (**66.9 FPS**) | — | **1-DBU exact** perturbation detection |
+| **Exact-DBU Geometric XOR (`--exact-dbu`)** | 20 mutants + 100 MiB | **20 / 20 caught** (`0.246 s` 100 MiB) | KLayout 0.30.13 XOR | **Exact `DBU²` area parity** |
+| **Headless 4K Render + `rustlayout.overlay.v1`** | Real PDK GDS | **55.1 ms** 4K + overlay composite | KLayout render | **DRC / LVS / IR-drop heatmaps** |
 
 ---
 
