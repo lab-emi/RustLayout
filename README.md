@@ -33,25 +33,25 @@ Legacy IC layout viewers stall for seconds on multi-gigabyte tapeout files, drop
 
 ## Verified Performance vs. KLayout 0.30.13
 
-All measurements come from paired quiet-host runs on Apple M6 (12 cores, 32 GiB RAM, Metal) committed in [docs/benchmarks/receipt.json](docs/benchmarks/receipt.json) — see [Benchmark Report](docs/benchmarks.md) for full methodology and tables.
+All measurements come from paired quiet-host same-host runs on Apple M6 (12 cores, 32 GiB RAM, Metal) committed in [docs/benchmarks/receipt.json](docs/benchmarks/receipt.json) — see [Benchmark Report](docs/benchmarks.md) for full methodology and tables. **GPU note**: GDSII/OASIS parsing, `.rlay` reopen, exact-DBU geometric XOR, and cold single-frame CLI `render` run **100% CPU (`0% GPU`)**; interactive `view`, multi-frame Retina `bench`, headless GPU 4K rendering, and live Visual XOR Diff use **Apple M6 Metal GPU (`wgpu`)**:
 
-| Benchmark (paired quiet-host receipts) | Size | RustLayout | KLayout 0.30.13 | RustLayout delta |
-| --- | --- | ---: | ---: | --- |
-| **`sky130_fd_sc_hd.gds`** cold parse & RSS | 4.0 MiB | **2.23 ms** / **24.0 MiB** | 7.26 ms / 348.3 MiB | **3.26× faster**, **14.5× less RAM** |
-| **`soc_100mb.gds`** cold parse | 100 MiB | **17.49 ms** | 104.30 ms | **5.96× faster** |
-| **`curvilinear_500mb.gds`** cold parse | 512 MiB | **148.83 ms** | 1,888.86 ms | **12.69× faster** |
-| **`hier_sram_1gb.gds`** cold parse & RSS | 1.0 GiB | **143.26 ms** / **604.5 MiB** (`0.59×`) | 1,137.39 ms / 933.8 MiB | **7.94× faster**, **35% less RAM** |
-| **`flat_fill_2gb.gds`** cold parse & RSS | 2.0 GiB | **276.25 ms** / **1,247.9 MiB** (`0.61×`) | 2,438.02 ms / 1,558.5 MiB | **8.83× faster**, **20% less RAM** |
-| **`mega_5gb.gds`** cold parse & RSS | 5.0 GiB | **1,414.19 ms** / **2,497.0 MiB** (`0.49×`) | 6,523.98 ms / 3,580.9 MiB | **4.61× faster**, **30% less RAM** |
-| **`flat_fill_2gb`** warm `.rlay` mmap reopen | 555 MiB | **0.048 ms** | — | **Instant zero-copy reopen** |
-| **`flat_fill_2gb`** headless 4K (`3840×2160`) PNG | 2.0 GiB | **0.814 s** cold / **0.073 s** warm | 7.355 s | **9.03× cold** / **101.2× warm** |
-| **`flat_fill_2gb`** 600-frame Retina (`3024×1964`) | 2.0 GiB | **2.82 ms** P50 (**354 FPS**) / **8.37 ms** P95 | — | **1.53 ms** layer toggle · 137 MiB VRAM |
-| **`hier_sram_1gb`** 600-frame Retina (`3024×1964`) | 1.0 GiB | **2.50 ms** P50 (**400 FPS**) / **8.56 ms** P95 | — | **1.64 ms** layer toggle · 73 MiB VRAM |
-| **`mega_5gb`** 1,000-frame Retina (`512 MiB` cap) | 5.0 GiB | **1.25 ms** P50 (**800 FPS**) / **1.93 ms** P95 | — | Strictly **≤ 512 MiB** VRAM |
-| **`soc_100mb` / `rv32` Retina GPU Visual XOR Diff** | 100 MiB / rv32 | **14.95 ms** (`soc_100mb`) / **5.83 ms** (`rv32` cached) | — | **1.92× P50 & 3.77× max tail reduction** via `XorDiffCache`; **1-DBU exact** |
-| **Headless Single-Frame `render` (`--device auto`)** | Real PDK GDS | **69.2 ms** (12T Rayon CPU) vs `231.8 ms` cold GPU | `98.87%` IoU vs Metal | **3.2× faster** cold single-frame; auto-switches to Metal on multi-frame `bench` |
-| **Exact-DBU Geometric XOR (`--exact-dbu`)** | 20 mutants + 100 MiB | **20 / 20 caught** (`0.246 s` 100 MiB) | KLayout 0.30.13 XOR | **Exact `DBU²` area parity** (`--fail-on-diff` CI exit code) |
-| **Headless 4K Render + `rustlayout.overlay.v1`** | Real PDK GDS | **55.1 ms** 4K + overlay composite | KLayout render | **DRC / LVS / IR-drop heatmaps** |
+| Benchmark (paired quiet-host receipts) | Compute / GPU | Size | RustLayout | KLayout 0.30.13 | RustLayout delta |
+| --- | --- | --- | ---: | ---: | --- |
+| **`sky130_fd_sc_hd.gds`** cold parse & RSS | **CPU (0% GPU)** | 4.0 MiB | **2.23 ms** / **24.0 MiB** | 7.26 ms / 348.3 MiB | **3.26× faster**, **14.5× less RAM** |
+| **`soc_100mb.gds`** cold parse | **CPU (0% GPU)** | 100 MiB | **17.49 ms** | 104.30 ms | **5.96× faster** |
+| **`curvilinear_500mb.gds`** cold parse | **CPU (0% GPU)** | 512 MiB | **148.83 ms** | 1,888.86 ms | **12.69× faster** |
+| **`hier_sram_1gb.gds`** cold parse & RSS | **CPU (0% GPU)** | 1.0 GiB | **143.26 ms** / **604.5 MiB** (`0.59×`) | 1,137.39 ms / 933.8 MiB | **7.94× faster**, **35% less RAM** |
+| **`flat_fill_2gb.gds`** cold parse & RSS | **CPU (0% GPU)** | 2.0 GiB | **276.25 ms** / **1,247.9 MiB** (`0.61×`) | 2,438.02 ms / 1,558.5 MiB | **8.83× faster**, **20% less RAM** |
+| **`mega_5gb.gds`** cold parse & RSS | **CPU (0% GPU)** | 5.0 GiB | **1,414.19 ms** / **2,497.0 MiB** (`0.49×`) | 6,523.98 ms / 3,580.9 MiB | **4.61× faster**, **30% less RAM** |
+| **`flat_fill_2gb`** warm `.rlay` mmap reopen | **CPU (0% GPU)** | 555 MiB | **0.048 ms** | — | **Instant zero-copy reopen** |
+| **`flat_fill_2gb`** headless 4K (`3840×2160`) PNG | **Apple M6 Metal GPU** | 2.0 GiB | **0.814 s** cold / **0.073 s** warm | 7.355 s | **9.03× cold** / **101.2× warm** |
+| **`flat_fill_2gb`** 600-frame Retina (`3024×1964`) | **Apple M6 Metal GPU** | 2.0 GiB | **2.82 ms** P50 (**354 FPS**) / **8.37 ms** P95 | — | **1.53 ms** layer toggle · 137 MiB VRAM |
+| **`hier_sram_1gb`** 600-frame Retina (`3024×1964`) | **Apple M6 Metal GPU** | 1.0 GiB | **2.50 ms** P50 (**400 FPS**) / **8.56 ms** P95 | — | **1.64 ms** layer toggle · 73 MiB VRAM |
+| **`mega_5gb`** 1,000-frame Retina (`512 MiB` cap) | **Apple M6 Metal GPU** | 5.0 GiB | **1.25 ms** P50 (**800 FPS**) / **1.93 ms** P95 | — | Strictly **≤ 512 MiB** VRAM |
+| **`soc_100mb` / `rv32` Retina GPU Visual XOR Diff** | **Apple M6 Metal GPU** | 100 MiB / rv32 | **14.95 ms** (`soc_100mb`) / **5.83 ms** (`rv32` cached) | — | **1.92× P50 & 3.77× max tail reduction** via `XorDiffCache`; **1-DBU exact** |
+| **Headless Single-Frame `render` (`--device auto`)** | **CPU (0% GPU)** | Real PDK GDS | **69.2 ms** (12T Rayon CPU) vs `231.8 ms` cold GPU | `98.87%` IoU vs Metal | **3.2× faster** cold single-frame; auto-switches to Metal on multi-frame `bench` |
+| **Exact-DBU Geometric XOR (`--exact-dbu`)** | **CPU (0% GPU)** | 20 mutants + 100 MiB | **20 / 20 caught** (`0.246 s` 100 MiB) | KLayout 0.30.13 XOR | **Exact `DBU²` area parity** (`--fail-on-diff` CI exit code) |
+| **Headless 4K Render + `rustlayout.overlay.v1`** | **Apple M6 Metal GPU** | Real PDK GDS | **55.1 ms** 4K + overlay composite | KLayout render | **DRC / LVS / IR-drop heatmaps** |
 
 ---
 

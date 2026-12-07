@@ -28,19 +28,19 @@ Clean-room, 100% pure-Rust, GPU-accelerated **GDSII / `.gds.gz` / SEMI P39 OASIS
 
 ## Verified Performance Highlights
 
-Paired quiet-host runs on Apple M6 (12 cores, 32 GiB RAM, Metal) recorded in [receipt.json](benchmarks/receipt.json):
+Paired quiet-host same-host runs on Apple M6 (12 cores, 32 GiB RAM, Metal) recorded in [receipt.json](benchmarks/receipt.json):
 
-| Benchmark | Size | RustLayout | KLayout 0.30.13 | Delta |
-| --- | --- | ---: | ---: | --- |
-| **`sky130_fd_sc_hd.gds`** cold parse & RSS | 4.0 MiB | **2.23 ms** / **24.0 MiB** | 7.26 ms / 348.3 MiB | **3.26× faster**, **14.5× less RAM** |
-| **`curvilinear_500mb.gds`** cold parse | 512 MiB | **148.83 ms** | 1,888.86 ms | **12.69× faster** |
-| **`hier_sram_1gb.gds`** cold parse & RSS | 1.0 GiB | **143.26 ms** / **604.5 MiB** | 1,137.39 ms / 933.8 MiB | **7.94× faster**, **35% less RAM** |
-| **`flat_fill_2gb.gds`** cold parse & RSS | 2.0 GiB | **276.25 ms** / **1,247.9 MiB** | 2,438.02 ms / 1,558.5 MiB | **8.83× faster**, **20% less RAM** |
-| **`mega_5gb.gds`** cold parse & RSS | 5.0 GiB | **1,414.19 ms** / **2,497.0 MiB** | 6,523.98 ms / 3,580.9 MiB | **4.61× faster**, **30% less RAM** |
-| **`flat_fill_2gb`** warm `.rlay` reopen | 555 MiB | **0.048 ms** | — | Zero-copy mmap reopen |
-| **`flat_fill_2gb`** headless 4K PNG | 2.0 GiB | **0.814 s** cold / **0.073 s** warm | 7.355 s | **9.03× cold** / **101.2× warm** |
-| **`hier_sram_1gb`** Retina 3K flythrough | 1.0 GiB | **2.50 ms** P50 (**400 FPS**) | — | **1.64 ms** layer toggle · 73 MiB VRAM |
-| **`soc_100mb`** Retina GPU XOR Diff | 100 MiB | **14.95 ms** P50 (**66.9 FPS**) | — | **1-DBU exact** perturbation detection |
+| Benchmark | Compute / GPU | Size | RustLayout | KLayout 0.30.13 | Delta |
+| --- | --- | --- | ---: | ---: | --- |
+| **`sky130_fd_sc_hd.gds`** cold parse & RSS | **CPU (0% GPU)** | 4.0 MiB | **2.23 ms** / **24.0 MiB** | 7.26 ms / 348.3 MiB | **3.26× faster**, **14.5× less RAM** |
+| **`curvilinear_500mb.gds`** cold parse | **CPU (0% GPU)** | 512 MiB | **148.83 ms** | 1,888.86 ms | **12.69× faster** |
+| **`hier_sram_1gb.gds`** cold parse & RSS | **CPU (0% GPU)** | 1.0 GiB | **143.26 ms** / **604.5 MiB** | 1,137.39 ms / 933.8 MiB | **7.94× faster**, **35% less RAM** |
+| **`flat_fill_2gb.gds`** cold parse & RSS | **CPU (0% GPU)** | 2.0 GiB | **276.25 ms** / **1,247.9 MiB** | 2,438.02 ms / 1,558.5 MiB | **8.83× faster**, **20% less RAM** |
+| **`mega_5gb.gds`** cold parse & RSS | **CPU (0% GPU)** | 5.0 GiB | **1,414.19 ms** / **2,497.0 MiB** | 6,523.98 ms / 3,580.9 MiB | **4.61× faster**, **30% less RAM** |
+| **`flat_fill_2gb`** warm `.rlay` reopen | **CPU (0% GPU)** | 555 MiB | **0.048 ms** | — | Zero-copy mmap reopen |
+| **`flat_fill_2gb`** headless 4K PNG | **Apple M6 Metal GPU** | 2.0 GiB | **0.814 s** cold / **0.073 s** warm | 7.355 s | **9.03× cold** / **101.2× warm** |
+| **`hier_sram_1gb`** Retina 3K flythrough | **Apple M6 Metal GPU** | 1.0 GiB | **2.50 ms** P50 (**400 FPS**) | — | **1.64 ms** layer toggle · 73 MiB VRAM |
+| **`soc_100mb`** Retina GPU XOR Diff | **Apple M6 Metal GPU** | 100 MiB | **14.95 ms** P50 (**66.9 FPS**) | — | **1-DBU exact** perturbation detection |
 
 ## Documentation
 
