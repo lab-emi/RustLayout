@@ -9,15 +9,16 @@ mod rectangles;
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
 
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{ToPrimitive, Zero};
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use rustlayout_core::{LayerKey, PointI64, RectI64};
 use rustlayout_gds::CellId;
 use serde::Serialize;
+use web_time::Instant;
 
 use crate::LayoutDb;
 
@@ -215,9 +216,15 @@ pub fn exact_xor(
         let mut tiles = make_tiles([&a, &b], &mut report, &budget)?;
         let mut results = budget.vector(tiles.len())?;
         results.resize_with(tiles.len(), SweepResult::default);
+        #[cfg(not(target_arch = "wasm32"))]
         tiles
             .par_iter_mut()
             .zip(results.par_iter_mut())
+            .try_for_each(|(tile, result)| tile.sweep(layer, result, &budget))?;
+        #[cfg(target_arch = "wasm32")]
+        tiles
+            .iter_mut()
+            .zip(results.iter_mut())
             .try_for_each(|(tile, result)| tile.sweep(layer, result, &budget))?;
         drop(tiles);
 

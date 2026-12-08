@@ -1,10 +1,13 @@
 //! Zero-copy typed slice backing (`Owned(Vec<T>)` or `mmap`-backed `.rlay` region).
 
 use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
 use std::marker::PhantomData;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 use bytemuck::Pod;
+#[cfg(not(target_arch = "wasm32"))]
 use memmap2::Mmap;
 
 /// Contiguous immutable storage for `Pod` arrays backed either by an owned `Vec<T>` (after
@@ -13,6 +16,7 @@ pub enum SliceStore<T: Pod> {
     /// Heap-allocated vector built during cold parse / index build.
     Owned(Vec<T>),
     /// Zero-copy region inside a shared read-only `.rlay` memory mapping.
+    #[cfg(not(target_arch = "wasm32"))]
     Mapped {
         /// Shared handle keeping the underlying memory map alive.
         mmap: Arc<Mmap>,
@@ -32,6 +36,7 @@ impl<T: Pod> fmt::Debug for SliceStore<T> {
                 .debug_struct("SliceStore::Owned")
                 .field("len", &v.len())
                 .finish(),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Mapped {
                 byte_offset, len, ..
             } => f
@@ -59,6 +64,7 @@ impl<T: Pod> SliceStore<T> {
     /// Creates a zero-copy mapped store over `mmap[byte_offset..byte_offset + len * size_of::<T>()]`.
     ///
     /// Returns `None` if bounds or alignment constraints are not met.
+    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn from_mmap(mmap: Arc<Mmap>, byte_offset: usize, len: usize) -> Option<Self> {
         let byte_len = len.checked_mul(size_of::<T>())?;
@@ -84,6 +90,7 @@ impl<T: Pod> SliceStore<T> {
     pub fn as_slice(&self) -> &[T] {
         match self {
             Self::Owned(v) => v.as_slice(),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Mapped {
                 mmap,
                 byte_offset,
@@ -103,6 +110,7 @@ impl<T: Pod> SliceStore<T> {
     pub fn len(&self) -> usize {
         match self {
             Self::Owned(v) => v.len(),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Mapped { len, .. } => *len,
         }
     }

@@ -349,20 +349,55 @@ fn pick_box_inner(
             continue;
         }
 
-        // Descend SREFs
-        for sref in &cell.srefs {
-            let child = &db.cells[sref.target.index()];
-            if child.bbox.is_empty() {
-                continue;
+        // Descend SREFs (accelerated via 4-wide Hilbert SREF BVH when available)
+        if !cell.sref_bvh.is_empty() {
+            bvh_stack.clear();
+            bvh_stack.push(0);
+            while let Some(ni) = bvh_stack.pop() {
+                let node = &cell.sref_bvh[ni as usize];
+                for s in 0..usize::from(node.valid_count) {
+                    if !node.child_bbox(s).intersects(local_box) {
+                        continue;
+                    }
+                    if node.is_child_leaf(s) {
+                        let st = node.child_start[s] as usize;
+                        let en = st + node.child_shape_count(s) as usize;
+                        for &si in &cell.sref_order[st..en] {
+                            let sref = &cell.srefs[si as usize];
+                            let child = &db.cells[sref.target.index()];
+                            if child.bbox.is_empty() {
+                                continue;
+                            }
+                            let ctf = frame.tf.compose(sref.transform);
+                            if ctf.transform_rect_i64(child.bbox).intersects(query_box) {
+                                stack.push(Frame {
+                                    cell_id: sref.target,
+                                    tf: ctf,
+                                    depth: frame.depth + 1,
+                                    path: format!("{}/{}", frame.path, child.name),
+                                });
+                            }
+                        }
+                    } else {
+                        bvh_stack.push(node.child_start[s]);
+                    }
+                }
             }
-            let ctf = frame.tf.compose(sref.transform);
-            if ctf.transform_rect_i64(child.bbox).intersects(query_box) {
-                stack.push(Frame {
-                    cell_id: sref.target,
-                    tf: ctf,
-                    depth: frame.depth + 1,
-                    path: format!("{}/{}", frame.path, child.name),
-                });
+        } else {
+            for sref in &cell.srefs {
+                let child = &db.cells[sref.target.index()];
+                if child.bbox.is_empty() {
+                    continue;
+                }
+                let ctf = frame.tf.compose(sref.transform);
+                if ctf.transform_rect_i64(child.bbox).intersects(query_box) {
+                    stack.push(Frame {
+                        cell_id: sref.target,
+                        tf: ctf,
+                        depth: frame.depth + 1,
+                        path: format!("{}/{}", frame.path, child.name),
+                    });
+                }
             }
         }
 

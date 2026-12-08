@@ -279,3 +279,71 @@ fn gpu_pan_tile_shift_matches_fresh_render_pixel_exact() {
         "GPU pan tile-shift must be pixel-identical to fresh full-viewport render"
     );
 }
+
+#[test]
+fn overview_mip_cache_accelerates_zoom_pan_and_transitions_cleanly_to_vector() {
+    let gds = workspace_root().join("fixtures/canonical/01_rects_and_boxes.gds");
+    let db = LayoutDb::open(&gds, &ResourceLimits::standard()).expect("open 01");
+    let top = db.primary_top_cell().expect("top");
+
+    let mut styles = PdkPreset::Canonical.build_table();
+    styles.ensure_layers(&db.layers);
+    styles.background = Rgba8::BLACK;
+
+    let ctx = GpuContext::new_headless().expect("headless GPU");
+    let mut renderer = LayoutRenderer::new(ctx, 512);
+
+    let opts = RenderOptions {
+        enable_overview_cache: true,
+        overview_interactive: true,
+        ..RenderOptions::default()
+    };
+
+    // Frame 1: global 1x view -> bakes overview mip pyramid once
+    let cam_fit = CameraState::fit_rect(top.bbox, 512, 512, 0.06);
+    let (rgba1, s1) = renderer
+        .render_to_rgba(&db, top.id, &cam_fit, &styles, opts)
+        .expect("overview frame 1");
+    assert!(s1.overview_hit, "1x global view must use overview pyramid");
+    assert!(
+        !s1.composite_only_hit,
+        "first frame must bake missing layers"
+    );
+    assert!(
+        rgba1
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[0] > 0 || p[1] > 0 || p[2] > 0),
+        "overview frame must render visible layout pixels"
+    );
+
+    // Frame 2: zoom to 1.6x + pan -> MUST reuse cached overview with 0 rects drawn!
+    let mut cam_zoom = cam_fit;
+    cam_zoom.zoom_at_pixel(256.0, 256.0, 1.0 / 1.6);
+    cam_zoom.pan_by_pixels(20.0, -15.0);
+    let (rgba2, s2) = renderer
+        .render_to_rgba(&db, top.id, &cam_zoom, &styles, opts)
+        .expect("overview frame 2");
+    assert!(s2.overview_hit, "1.6x view must stay on overview pyramid");
+    assert!(
+        s2.composite_only_hit,
+        "subsequent zoom/pan must hit cached overview without re-rasterizing"
+    );
+    assert_eq!(s2.rects_drawn, 0, "cached overview zoom must draw 0 rects");
+    assert_ne!(
+        rgba1, rgba2,
+        "zoomed/panned overview must visibly change image"
+    );
+
+    // Frame 3: zoom deep in (25x) -> MUST seamlessly transition to live vector mode!
+    let mut cam_deep = cam_fit;
+    cam_deep.zoom_at_pixel(256.0, 256.0, 1.0 / 25.0);
+    let (_, s3) = renderer
+        .render_to_rgba(&db, top.id, &cam_deep, &styles, opts)
+        .expect("vector frame 3");
+    assert!(
+        !s3.overview_hit,
+        "deep zoom must transition to live vector mode"
+    );
+}

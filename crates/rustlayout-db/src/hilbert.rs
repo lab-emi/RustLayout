@@ -1,5 +1,6 @@
 //! 32-bit 2D Hilbert curve encoding and low-RAM parallel radix spatial sorting.
 
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use rustlayout_core::RectI32;
 
@@ -62,15 +63,22 @@ pub fn sort_rects_hilbert(rects: &mut Vec<RectI32>, bounds: RectI32) {
         return;
     }
 
-    // Step 1: Compute 32-bit Hilbert keys in parallel (4 bytes/rect).
+    // Step 1: Compute 32-bit Hilbert keys (parallel on native, serial on wasm32).
+    #[cfg(not(target_arch = "wasm32"))]
     let keys: Vec<u32> = rects
         .par_iter()
+        .map(|&r| rect_hilbert_key(r, origin_x, origin_y, inv_w, inv_h))
+        .collect();
+    #[cfg(target_arch = "wasm32")]
+    let keys: Vec<u32> = rects
+        .iter()
         .map(|&r| rect_hilbert_key(r, origin_x, origin_y, inv_w, inv_h))
         .collect();
 
     // Step 2: 12-bit MSB histogram (4096 buckets).
     const BUCKETS: usize = 4096;
     const SHIFT: u32 = 20;
+    #[cfg(not(target_arch = "wasm32"))]
     let counts = keys
         .par_chunks(65_536)
         .fold(
@@ -91,6 +99,14 @@ pub fn sort_rects_hilbert(rects: &mut Vec<RectI32>, bounds: RectI32) {
                 a
             },
         );
+    #[cfg(target_arch = "wasm32")]
+    let counts = {
+        let mut hist = vec![0usize; BUCKETS];
+        for &k in &keys {
+            hist[(k >> SHIFT) as usize] += 1;
+        }
+        hist
+    };
 
     let mut offsets = vec![0usize; BUCKETS];
     let mut sum = 0usize;
@@ -129,6 +145,7 @@ pub fn sort_rects_hilbert(rects: &mut Vec<RectI32>, bounds: RectI32) {
         rem_k = tk;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     rect_slices
         .into_par_iter()
         .zip(key_slices.into_par_iter())
@@ -141,6 +158,16 @@ pub fn sort_rects_hilbert(rects: &mut Vec<RectI32>, bounds: RectI32) {
             let tmp: Vec<RectI32> = order.iter().map(|&i| rs[i as usize]).collect();
             rs.copy_from_slice(&tmp);
         });
+    #[cfg(target_arch = "wasm32")]
+    for (rs, ks) in rect_slices.into_iter().zip(key_slices) {
+        if rs.len() <= 1 {
+            continue;
+        }
+        let mut order: Vec<u32> = (0..rs.len() as u32).collect();
+        order.sort_unstable_by_key(|&i| ks[i as usize]);
+        let tmp: Vec<RectI32> = order.iter().map(|&i| rs[i as usize]).collect();
+        rs.copy_from_slice(&tmp);
+    }
 }
 
 #[cfg(test)]

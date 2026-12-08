@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use rustlayout_core::{CameraState, LayerKey};
+use rustlayout_core::{CameraState, LayerKey, RectI64};
 use rustlayout_gds::CellId;
 
 /// Cache validation key identifying the geometric view baked into per-layer masks.
@@ -339,5 +339,213 @@ impl LayerMaskCache {
     pub fn vram_bytes(&self) -> u64 {
         let scratch = u64::from(self.pan_scratch.is_some());
         u64::from(self.width) * u64::from(self.height) * 2 * (self.masks.len() as u64 + scratch)
+    }
+}
+
+/// Cached mipmapped `RG8Unorm` die overview texture for a single layer (`R = fill`, `G = border`).
+#[derive(Debug)]
+pub struct OverviewLayerMask {
+    /// Mipmapped `RG8Unorm` texture (`None` for layers confirmed empty in this cell).
+    pub texture: Option<wgpu::Texture>,
+    /// Full mip-chain view for trilinear sampling during overview compositing.
+    pub full_view: Option<wgpu::TextureView>,
+    /// Individual single-mip views (`0..mip_levels`) for mip-0 rasterization and 2x2 downsampling.
+    pub mip_views: Vec<wgpu::TextureView>,
+    /// Cached overview composite bind group referencing `full_view` + sampler + stipples + ring.
+    pub comp_bg: Option<wgpu::BindGroup>,
+    /// Resource generation under which `comp_bg` was built.
+    pub comp_bg_gen: u64,
+    /// True if any geometry was rasterized into this overview mask.
+    pub has_content: bool,
+}
+
+/// Per-layer mipmapped GPU die overview pyramid enabling `< 0.5 ms` locked 60–120 FPS global zoom,
+/// pan, layer toggles, and XOR diff without re-traversing millions of sub-pixel shapes.
+#[derive(Debug, Default)]
+pub struct OverviewMaskCache {
+    db_tag: u64,
+    root_cell: Option<CellId>,
+    /// Base mip-0 width in texels.
+    pub width: u32,
+    /// Base mip-0 height in texels.
+    pub height: u32,
+    /// Number of mipmap levels (`1..=5`).
+    pub mip_levels: u32,
+    /// Exact camera used to rasterize mip level 0.
+    pub camera: Option<CameraState>,
+    masks: HashMap<LayerKey, OverviewLayerMask>,
+}
+
+impl OverviewMaskCache {
+    /// Creates an empty overview pyramid cache.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ensures the overview cache metadata matches `(db_tag, root_cell)` and returns its mip-0 camera.
+    pub fn ensure_layout(
+        &mut self,
+        db_tag: u64,
+        root_cell: CellId,
+        root_bbox: RectI64,
+        max_dim: u32,
+    ) -> Option<CameraState> {
+        if root_bbox.is_empty() || root_bbox.width() <= 0 || root_bbox.height() <= 0 || max_dim < 64
+        {
+            return None;
+        }
+        if self.db_tag == db_tag
+            && self.root_cell == Some(root_cell)
+            && self.camera.is_some()
+            && self.width.max(self.height) == (max_dim & !1).max(64)
+        {
+            return self.camera;
+        }
+        self.clear();
+        let cap = (max_dim & !1).max(64);
+        let bw = root_bbox.width() as f64;
+        let bh = root_bbox.height() as f64;
+        let (ov_w, ov_h) = if bw >= bh {
+            let h = ((f64::from(cap) * (bh / bw)).round() as u32).clamp(64, cap);
+            (cap, (h & !1).max(64))
+        } else {
+            let w = ((f64::from(cap) * (bw / bh)).round() as u32).clamp(64, cap);
+            ((w & !1).max(64), cap)
+        };
+        let min_dim = ov_w.min(ov_h).max(1);
+        let max_valid_mips = (32 - min_dim.leading_zeros()).max(1);
+        let mip_levels = max_valid_mips.min(5);
+        let ov_cam = CameraState::fit_rect(root_bbox, ov_w, ov_h, 0.02);
+
+        self.db_tag = db_tag;
+        self.root_cell = Some(root_cell);
+        self.width = ov_w;
+        self.height = ov_h;
+        self.mip_levels = mip_levels;
+        self.camera = Some(ov_cam);
+        Some(ov_cam)
+    }
+
+    /// Drops all cached overview textures.
+    pub fn clear(&mut self) {
+        self.masks.clear();
+        self.db_tag = 0;
+        self.root_cell = None;
+        self.width = 0;
+        self.height = 0;
+        self.mip_levels = 0;
+        self.camera = None;
+    }
+
+    /// Returns `true` if `layer` has already been baked (either populated or confirmed empty).
+    #[must_use]
+    pub fn has_layer(&self, layer: LayerKey) -> bool {
+        self.masks.contains_key(&layer)
+    }
+
+    /// Records `layer` as empty (0 bytes VRAM) so it is not re-queried on future frames.
+    pub fn mark_empty(&mut self, layer: LayerKey) {
+        self.masks.insert(
+            layer,
+            OverviewLayerMask {
+                texture: None,
+                full_view: None,
+                mip_views: Vec::new(),
+                comp_bg: None,
+                comp_bg_gen: 0,
+                has_content: false,
+            },
+        );
+    }
+
+    /// Allocates (or reuses) a mipmapped `RG8Unorm` overview texture for `layer`.
+    pub fn allocate_layer(
+        &mut self,
+        device: &wgpu::Device,
+        layer: LayerKey,
+    ) -> &mut OverviewLayerMask {
+        let w = self.width.max(1);
+        let h = self.height.max(1);
+        let mip_levels = self.mip_levels.max(1);
+        let entry = self
+            .masks
+            .entry(layer)
+            .or_insert_with(|| OverviewLayerMask {
+                texture: None,
+                full_view: None,
+                mip_views: Vec::new(),
+                comp_bg: None,
+                comp_bg_gen: 0,
+                has_content: false,
+            });
+        if entry.texture.is_none() {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("rustlayout-overview-mask"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mip_levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let full_view = texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("rustlayout-overview-full-view"),
+                base_mip_level: 0,
+                mip_level_count: Some(mip_levels),
+                ..wgpu::TextureViewDescriptor::default()
+            });
+            let mut mip_views = Vec::with_capacity(mip_levels as usize);
+            for m in 0..mip_levels {
+                mip_views.push(texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("rustlayout-overview-mip-view"),
+                    base_mip_level: m,
+                    mip_level_count: Some(1),
+                    ..wgpu::TextureViewDescriptor::default()
+                }));
+            }
+            entry.texture = Some(texture);
+            entry.full_view = Some(full_view);
+            entry.mip_views = mip_views;
+            entry.comp_bg = None;
+            entry.comp_bg_gen = 0;
+        }
+        entry.has_content = true;
+        entry
+    }
+
+    /// Immutable lookup for overview compositing.
+    #[must_use]
+    pub fn get(&self, layer: LayerKey) -> Option<&OverviewLayerMask> {
+        self.masks.get(&layer)
+    }
+
+    /// Mutable lookup for updating cached composite bind groups.
+    pub fn get_mut(&mut self, layer: LayerKey) -> Option<&mut OverviewLayerMask> {
+        self.masks.get_mut(&layer)
+    }
+
+    /// Estimated VRAM consumed by all populated mipmapped overview masks.
+    #[must_use]
+    pub fn vram_bytes(&self) -> u64 {
+        let count = self.masks.values().filter(|m| m.texture.is_some()).count() as u64;
+        if count == 0 {
+            return 0;
+        }
+        let mut per_layer = 0u64;
+        let mut mw = self.width;
+        let mut mh = self.height;
+        for _ in 0..self.mip_levels {
+            per_layer += u64::from(mw) * u64::from(mh) * 2;
+            mw = (mw / 2).max(1);
+            mh = (mh / 2).max(1);
+        }
+        per_layer * count
     }
 }

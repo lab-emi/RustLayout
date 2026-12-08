@@ -5,6 +5,7 @@ members = [
     "crates/rustlayout-db",
     "crates/rustlayout-style",
     "crates/rustlayout-render",
+    "crates/rustlayout-wasm",
     "crates/rustlayout-app",
     "crates/rustlayout-cli",
     "crates/rustlayout-benchgen",
@@ -52,6 +53,13 @@ serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149", features = ["float_roundtrip"] }
 thiserror = "=2.0.18"
 wgpu = "=30.0.2"
+web-time = "=1.1.0"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+js-sys = "=0.3.107"
+web-sys = { version = "=0.3.107", features = ["HtmlCanvasElement", "Window", "Document", "Performance"] }
+console_error_panic_hook = "=0.1.7"
+serde-wasm-bindgen = "=0.6.5"
 winit = "=0.30.13"
 xxhash-rust = { version = "=0.8.19", features = ["xxh3"] }
 

@@ -286,7 +286,7 @@ where
         if lod_enabled && depth > 0 {
             let max_dim = cell_world_bbox.width().max(cell_world_bbox.height()) as f64;
             let is_leaf_cell = cell.srefs.is_empty() && cell.arefs.is_empty();
-            let cutoff = if is_leaf_cell { lod_dbu * 8.0 } else { lod_dbu };
+            let cutoff = if is_leaf_cell { lod_dbu * 2.5 } else { lod_dbu };
             if max_dim <= cutoff {
                 if layer_visible(&cfg.visible_layers, cell.hlod_layer) {
                     emit(DrawItem::LodQuad {
@@ -328,11 +328,14 @@ where
             // slice so tens of thousands of repeated stdcell SREFs batch into 1 GPU instanced draw!)
             if is_leaf_cell && !bucket.rects.is_empty() && bucket.rects.len <= 256 {
                 let b_dim = bucket.bbox.width().max(bucket.bbox.height()) as f64;
-                if lod_enabled && b_dim <= local_lod_dbu {
+                let max_rect = f64::from(bucket.rect_max_extent);
+                if lod_enabled
+                    && (b_dim <= local_lod_dbu || (max_rect > 0.0 && max_rect <= local_lod_dbu))
+                {
                     emit(DrawItem::LodQuad {
                         layer: bucket.layer,
                         bbox_world: world_tf.transform_rect_i64(bucket.bbox.to_i64()),
-                        density: cell.hlod_density,
+                        density: bucket.rect_density.max(1),
                     });
                     stats.lod_quads_emitted += 1;
                     emitted_count += 1;
@@ -439,19 +442,58 @@ where
             continue;
         }
 
-        // 2. Descend SREFs
-        for sref in &cell.srefs {
-            let child = &db.cells[sref.target.index()];
-            if child.bbox.is_empty() {
-                continue;
+        // 2. Descend SREFs (accelerated via 4-wide Hilbert SREF BVH when available)
+        if !cell.sref_bvh.is_empty() {
+            bvh_stack.clear();
+            bvh_stack.push(0);
+            while let Some(node_idx) = bvh_stack.pop() {
+                stats.bvh_nodes_visited += 1;
+                let node = &cell.sref_bvh[node_idx as usize];
+                let count = usize::from(node.valid_count);
+                for s in 0..count {
+                    if node.min_x[s] > local_vp.max_x
+                        || node.max_x[s] < local_vp.min_x
+                        || node.min_y[s] > local_vp.max_y
+                        || node.max_y[s] < local_vp.min_y
+                    {
+                        continue;
+                    }
+                    if node.is_child_leaf(s) {
+                        let start = node.child_start[s] as usize;
+                        let end = start + node.child_shape_count(s) as usize;
+                        for &sref_idx in &cell.sref_order[start..end] {
+                            let sref = &cell.srefs[sref_idx as usize];
+                            let child = &db.cells[sref.target.index()];
+                            if child.bbox.is_empty() {
+                                continue;
+                            }
+                            let child_world_tf = world_tf.compose(sref.transform);
+                            let child_world_box = child_world_tf.transform_rect_i64(child.bbox);
+                            if !child_world_box.intersects(cfg.viewport) {
+                                continue;
+                            }
+                            stats.srefs_visited += 1;
+                            cell_stack.push((sref.target, child_world_tf, depth + 1));
+                        }
+                    } else {
+                        bvh_stack.push(node.child_start[s]);
+                    }
+                }
             }
-            let child_world_tf = world_tf.compose(sref.transform);
-            let child_world_box = child_world_tf.transform_rect_i64(child.bbox);
-            if !child_world_box.intersects(cfg.viewport) {
-                continue;
+        } else {
+            for sref in &cell.srefs {
+                let child = &db.cells[sref.target.index()];
+                if child.bbox.is_empty() {
+                    continue;
+                }
+                let child_world_tf = world_tf.compose(sref.transform);
+                let child_world_box = child_world_tf.transform_rect_i64(child.bbox);
+                if !child_world_box.intersects(cfg.viewport) {
+                    continue;
+                }
+                stats.srefs_visited += 1;
+                cell_stack.push((sref.target, child_world_tf, depth + 1));
             }
-            stats.srefs_visited += 1;
-            cell_stack.push((sref.target, child_world_tf, depth + 1));
         }
 
         // 3. Descend AREFs with O(1) exact index-range clamping & sub-pixel array HLOD!

@@ -11,15 +11,21 @@ description = "GUI-agnostic pure-Rust wgpu IC layout rendering engine with HLOD,
 
 [dependencies]
 bytemuck.workspace = true
-png.workspace = true
-pollster.workspace = true
-rayon.workspace = true
 rustlayout-core.workspace = true
 rustlayout-db.workspace = true
 rustlayout-gds.workspace = true
 rustlayout-style.workspace = true
 serde.workspace = true
+web-time.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+png.workspace = true
+pollster.workspace = true
+rayon.workspace = true
 wgpu.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "=30.0.2", default-features = false, features = ["webgpu", "wgsl"] }
 
 [dev-dependencies]
 rustlayout-benchgen = { path = "../rustlayout-benchgen" }

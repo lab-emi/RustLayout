@@ -2,19 +2,23 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
-use std::time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use rustlayout_core::{LayerKey, LayoutUnits, PointI32, RectI32, RectI64, ResourceLimits, Result};
+#[cfg(not(target_arch = "wasm32"))]
+use rustlayout_gds::parse_gds_file;
 use rustlayout_gds::{
     ArefRecord, CellId, ParseTimings, ParsedLayout, PathRecord, PolygonRecord, PropertyRecord,
-    SrefRecord, TextRecord, parse_gds_bytes, parse_gds_file,
+    SrefRecord, TextRecord, parse_gds_bytes,
 };
 use serde::{Deserialize, Serialize};
+use web_time::Instant;
 
 use crate::bvh::{BvhNode4, build_bbox_bvh4, build_rect_bvh4};
-use crate::hilbert::sort_rects_hilbert;
+use crate::hilbert::{rect_hilbert_key, sort_rects_hilbert};
 use crate::store::SliceStore;
 
 /// Index slice range descriptor serializable into `.rlay` metadata.
@@ -114,6 +118,13 @@ pub struct CellDb {
     pub hlod_layer: LayerKey,
     /// Whether this cell is an unresolved external placeholder.
     pub is_placeholder: bool,
+    /// In-memory 4-wide spatial BVH over `srefs` for `O(log N)` frustum & point culling
+    /// (not serialized into `.rlay` so existing binary snapshots remain 100% compatible).
+    #[serde(skip)]
+    pub sref_bvh: Vec<BvhNode4>,
+    /// Hilbert-sorted permutation indices into `srefs` addressed by `sref_bvh` leaf ranges.
+    #[serde(skip)]
+    pub sref_order: Vec<u32>,
 }
 
 /// Stage timings for cold parse + spatial BVH/HLOD build (or warm `.rlay` open).
@@ -167,6 +178,7 @@ impl LayoutDb {
     ///
     /// # Errors
     /// Returns [`rustlayout_core::LayoutError`] on I/O, parse, cycle, cache, or limit failures.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(path: &Path, limits: &ResourceLimits) -> Result<Self> {
         if path.extension().and_then(|e| e.to_str()) == Some("rlay") {
             return crate::cache::open_rlay_mmap(path, limits);
@@ -176,6 +188,27 @@ impl LayoutDb {
         let mut db = Self::from_parsed(parsed);
         db.timings.total_ms = t0.elapsed().as_secs_f64() * 1000.0;
         Ok(db)
+    }
+
+    /// Opens a `.rlay` binary snapshot directly from an in-memory byte slice.
+    ///
+    /// # Errors
+    /// Returns [`rustlayout_core::LayoutError::InvalidCache`] or limit errors.
+    pub fn from_rlay_bytes(data: &[u8], limits: &ResourceLimits) -> Result<Self> {
+        crate::cache::open_rlay_bytes(data, limits)
+    }
+
+    /// Opens either a `.rlay` binary snapshot (detected via `RLAY0001` magic) or a GDSII / gzip
+    /// GDSII stream from an in-memory byte slice.
+    ///
+    /// # Errors
+    /// Returns [`rustlayout_core::LayoutError`] on parse, cache, cycle, or limit failures.
+    pub fn from_bytes_auto(data: &[u8], limits: &ResourceLimits) -> Result<Self> {
+        if crate::cache::is_rlay_bytes(data) {
+            Self::from_rlay_bytes(data, limits)
+        } else {
+            Self::from_gds_bytes(data, limits)
+        }
     }
 
     /// Parses GDSII bytes in memory and builds the full spatial database.
@@ -215,7 +248,8 @@ impl LayoutDb {
                 sort_rects_hilbert(&mut ls.rects, bbox);
             }
         }
-        // Small buckets sorted in parallel across cells
+        // Small buckets sorted across cells (parallel on native, serial on wasm32)
+        #[cfg(not(target_arch = "wasm32"))]
         parsed.cells.par_iter_mut().for_each(|cell| {
             for ls in cell.layers.values_mut() {
                 if ls.rects.len() > 32 && ls.rects.len() < 65_536 {
@@ -224,6 +258,15 @@ impl LayoutDb {
                 }
             }
         });
+        #[cfg(target_arch = "wasm32")]
+        for cell in &mut parsed.cells {
+            for ls in cell.layers.values_mut() {
+                if ls.rects.len() > 32 && ls.rects.len() < 65_536 {
+                    let bbox = ls.bbox;
+                    sort_rects_hilbert(&mut ls.rects, bbox);
+                }
+            }
+        }
         let hilbert_ms = t_hilbert.elapsed().as_secs_f64() * 1000.0;
 
         // Step 2: Build 4-wide BVH + HLOD density for every bucket.
@@ -255,47 +298,47 @@ impl LayoutDb {
             is_placeholder: bool,
         }
 
-        let built_cells: Vec<BuiltCell> = parsed
-            .cells
-            .into_par_iter()
-            .map(|cell| {
-                let mut buckets = Vec::with_capacity(cell.layers.len());
-                for (layer, ls) in cell.layers {
-                    let (rect_bvh, rect_density, rect_max_extent) = build_rect_bvh4(&ls.rects);
-                    let poly_bvh = if ls.polys.is_empty() {
-                        Vec::new()
-                    } else {
-                        let pb: Vec<RectI32> = ls.polys.iter().map(|p| p.bbox).collect();
-                        build_bbox_bvh4(&pb).0
-                    };
-                    buckets.push(BuiltBucket {
-                        layer,
-                        rects: ls.rects,
-                        rect_bvh,
-                        rect_density,
-                        rect_max_extent,
-                        polys: ls.polys,
-                        poly_points: ls.poly_vertices,
-                        poly_bvh,
-                        paths: ls.paths,
-                        path_points: ls.path_vertices,
-                        texts: ls.texts,
-                        properties: ls.properties,
-                        bbox: ls.bbox,
-                    });
-                }
-                BuiltCell {
-                    id: cell.id,
-                    name: cell.name,
-                    buckets,
-                    srefs: cell.srefs,
-                    arefs: cell.arefs,
-                    local_bbox: cell.local_bbox,
-                    bbox: cell.bbox,
-                    is_placeholder: cell.is_placeholder,
-                }
-            })
-            .collect();
+        let build_cell = |cell: rustlayout_gds::ParsedCell| {
+            let mut buckets = Vec::with_capacity(cell.layers.len());
+            for (layer, ls) in cell.layers {
+                let (rect_bvh, rect_density, rect_max_extent) = build_rect_bvh4(&ls.rects);
+                let poly_bvh = if ls.polys.is_empty() {
+                    Vec::new()
+                } else {
+                    let pb: Vec<RectI32> = ls.polys.iter().map(|p| p.bbox).collect();
+                    build_bbox_bvh4(&pb).0
+                };
+                buckets.push(BuiltBucket {
+                    layer,
+                    rects: ls.rects,
+                    rect_bvh,
+                    rect_density,
+                    rect_max_extent,
+                    polys: ls.polys,
+                    poly_points: ls.poly_vertices,
+                    poly_bvh,
+                    paths: ls.paths,
+                    path_points: ls.path_vertices,
+                    texts: ls.texts,
+                    properties: ls.properties,
+                    bbox: ls.bbox,
+                });
+            }
+            BuiltCell {
+                id: cell.id,
+                name: cell.name,
+                buckets,
+                srefs: cell.srefs,
+                arefs: cell.arefs,
+                local_bbox: cell.local_bbox,
+                bbox: cell.bbox,
+                is_placeholder: cell.is_placeholder,
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let built_cells: Vec<BuiltCell> = parsed.cells.into_par_iter().map(build_cell).collect();
+        #[cfg(target_arch = "wasm32")]
+        let built_cells: Vec<BuiltCell> = parsed.cells.into_iter().map(build_cell).collect();
         let bvh_ms = t_bvh.elapsed().as_secs_f64() * 1000.0;
 
         // Step 3: Compact into flat SliceStore arenas (exact capacity, moving/dropping per bucket to avoid RAM spike).
@@ -398,12 +441,14 @@ impl LayoutDb {
                 hlod_density: max_density.max(128),
                 hlod_layer: best_layer,
                 is_placeholder,
+                sref_bvh: Vec::new(),
+                sref_order: Vec::new(),
             });
         }
         let pack_ms = t_pack.elapsed().as_secs_f64() * 1000.0;
         let total_ms = parse_timings.total_ms + t_start.elapsed().as_secs_f64() * 1000.0;
 
-        Self {
+        let mut db = Self {
             lib_name: parsed.lib_name,
             units: parsed.units,
             cells,
@@ -422,6 +467,73 @@ impl LayoutDb {
                 total_ms,
                 from_cache: false,
             },
+        };
+        db.build_sref_indices();
+        db
+    }
+
+    /// Builds in-memory Hilbert-ordered 4-wide spatial BVHs over `CellDb::srefs` for any cell
+    /// containing many child instances (`>= 256` SREFs), accelerating viewport frustum culling and
+    /// point picking from `O(N)` to `O(log N)` while remaining 100% compatible with `.rlay` files.
+    pub fn build_sref_indices(&mut self) {
+        const SREF_BVH_THRESHOLD: usize = 256;
+        let i32_lo = i64::from(i32::MIN) + 1;
+        let i32_hi = i64::from(i32::MAX) - 1;
+
+        let child_bboxes: Vec<RectI64> = self.cells.iter().map(|c| c.bbox).collect();
+        for ci in 0..self.cells.len() {
+            if self.cells[ci].srefs.len() < SREF_BVH_THRESHOLD {
+                self.cells[ci].sref_bvh.clear();
+                self.cells[ci].sref_order.clear();
+                continue;
+            }
+            let cell_bbox = self.cells[ci].bbox;
+            if cell_bbox.is_empty() {
+                continue;
+            }
+            let origin_x = cell_bbox.min_x as f64;
+            let origin_y = cell_bbox.min_y as f64;
+            let inv_w = 65535.0 / (cell_bbox.width() as f64).max(1.0);
+            let inv_h = 65535.0 / (cell_bbox.height() as f64).max(1.0);
+
+            let mut entries: Vec<(u32, u32, RectI32)> =
+                Vec::with_capacity(self.cells[ci].srefs.len());
+            let mut overflowed = false;
+            for (si, sref) in self.cells[ci].srefs.iter().enumerate() {
+                let cb = child_bboxes[sref.target.index()];
+                if cb.is_empty() {
+                    continue;
+                }
+                let wb = sref.transform.transform_rect_i64(cb);
+                if wb.min_x < i32_lo || wb.min_y < i32_lo || wb.max_x > i32_hi || wb.max_y > i32_hi
+                {
+                    overflowed = true;
+                    break;
+                }
+                let r32 = RectI32::new(
+                    wb.min_x as i32,
+                    wb.min_y as i32,
+                    wb.max_x as i32,
+                    wb.max_y as i32,
+                );
+                let key = rect_hilbert_key(r32, origin_x, origin_y, inv_w, inv_h);
+                entries.push((key, si as u32, r32));
+            }
+            if overflowed || entries.len() < SREF_BVH_THRESHOLD {
+                self.cells[ci].sref_bvh.clear();
+                self.cells[ci].sref_order.clear();
+                continue;
+            }
+            entries.sort_unstable_by_key(|&(k, _, _)| k);
+            let mut order = Vec::with_capacity(entries.len());
+            let mut boxes = Vec::with_capacity(entries.len());
+            for (_, si, r32) in entries {
+                order.push(si);
+                boxes.push(r32);
+            }
+            let (bvh, _, _) = build_bbox_bvh4(&boxes);
+            self.cells[ci].sref_bvh = bvh;
+            self.cells[ci].sref_order = order;
         }
     }
 
@@ -429,6 +541,7 @@ impl LayoutDb {
     ///
     /// # Errors
     /// Propagates any I/O or serialization failure.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save_rlay(&self, path: &Path) -> Result<u64> {
         crate::cache::write_rlay(self, path)
     }
@@ -437,6 +550,7 @@ impl LayoutDb {
     ///
     /// # Errors
     /// Returns [`rustlayout_core::LayoutError::InvalidCache`] or I/O errors.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_rlay(path: &Path, limits: &ResourceLimits) -> Result<Self> {
         crate::cache::open_rlay_mmap(path, limits)
     }
