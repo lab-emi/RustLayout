@@ -1,6 +1,8 @@
 //! Phase 0 ultra-fast structural record scanner and intra-cell `ENDEL` chunk splitter.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
 use std::ops::Range;
 
@@ -351,6 +353,7 @@ pub fn scan_gds_structure(data: &[u8], limits: &ResourceLimits) -> Result<ScanIn
 ///
 /// # Errors
 /// Returns [`LayoutError`] on I/O, syntax, or limit failures.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn scan_gds_file_streaming(
     file: &mut File,
     file_len: u64,

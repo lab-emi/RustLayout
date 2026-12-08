@@ -175,3 +175,122 @@ fn rlay_cache_roundtrip_and_corruption_rejection() {
     let _ = std::fs::remove_file(&tmp_path);
     let _ = std::fs::remove_file(&corrupt_path);
 }
+
+#[test]
+fn sref_bvh_matches_linear_scan_and_subpixel_bucket_lod() {
+    use rustlayout_core::{LayoutUnits, PointI32, RectI32};
+
+    let mut gds = Vec::new();
+    {
+        let mut w = rustlayout_benchgen::GdsWriter::new(&mut gds);
+        w.begin_library("SREF_BVH_TEST", LayoutUnits::NANOMETER)
+            .expect("begin lib");
+        w.begin_structure("STDCELL").expect("begin stdcell");
+        // Large metal rail (2000 x 300 nm)
+        w.write_rect(8, 0, RectI32::new(0, 0, 2000, 300))
+            .expect("metal rect");
+        // Two tiny contacts (160 x 160 nm) spread across the 2000 nm cell width so bucket.bbox
+        // spans 2000 nm while bucket.rect_max_extent == 160 nm!
+        w.write_rect(6, 0, RectI32::new(100, 70, 260, 230))
+            .expect("cont 1");
+        w.write_rect(6, 0, RectI32::new(1740, 70, 1900, 230))
+            .expect("cont 2");
+        w.end_structure().expect("end stdcell");
+
+        w.begin_structure("TOP").expect("begin top");
+        // 32 x 32 = 1024 SREFs (above SREF_BVH_THRESHOLD = 256)
+        for ry in 0..32 {
+            for rx in 0..32 {
+                w.write_sref(
+                    "STDCELL",
+                    PointI32::new(rx * 2500, ry * 1000),
+                    (ry & 1) == 1,
+                    None,
+                    None,
+                )
+                .expect("sref");
+            }
+        }
+        w.end_structure().expect("end top");
+        w.end_library().expect("end lib");
+    }
+
+    let mut db = LayoutDb::from_gds_bytes(&gds, &ResourceLimits::standard()).expect("parse gds");
+    let top_id = db.primary_top_cell().expect("top").id;
+    assert!(
+        !db.cells[top_id.index()].sref_bvh.is_empty(),
+        "expected SREF BVH to be populated for 1024-SREF root cell"
+    );
+    assert_eq!(db.cells[top_id.index()].sref_order.len(), 1024);
+
+    let full = db.cells[top_id.index()].bbox;
+    let cx = (full.min_x + full.max_x) / 2;
+    let cy = (full.min_y + full.max_y) / 2;
+    let hw = (full.width() / 10) as i64;
+    let hh = (full.height() / 10) as i64;
+    let vp = RectI64::new(cx - hw, cy - hh, cx + hw, cy + hh);
+
+    let exact_cfg = QueryConfig {
+        root_cell: top_id,
+        viewport: vp,
+        dbu_per_pixel: 0.0,
+        lod_threshold_px: 0.0,
+        max_depth: usize::MAX,
+        visible_layers: None,
+        budget: QueryBudget::default(),
+    };
+    let (bvh_items, bvh_stats) = query_viewport_collect(&db, &exact_cfg);
+    let bvh_picks = pick_point(
+        &db,
+        top_id,
+        PointI64::new(cx, cy),
+        400,
+        usize::MAX,
+        None,
+        16,
+    );
+
+    // Sub-pixel bucket LOD test: at dbu_per_pixel=400, lod_threshold_px=0.65 (lod_dbu=260 nm),
+    // the 160 nm contact bucket (layer 6/0) must collapse to LodQuad while the 2000 nm metal
+    // bucket (layer 8/0) remains exact RectSlice!
+    let lod_cfg = QueryConfig {
+        root_cell: top_id,
+        viewport: vp,
+        dbu_per_pixel: 400.0,
+        lod_threshold_px: 0.65,
+        max_depth: usize::MAX,
+        visible_layers: None,
+        budget: QueryBudget::default(),
+    };
+    let (lod_items, _) = query_viewport_collect(&db, &lod_cfg);
+    assert!(
+        lod_items.iter().any(
+            |it| matches!(it, DrawItem::LodQuad { layer, .. } if *layer == LayerKey::new(6, 0))
+        ),
+        "sub-pixel contact bucket must collapse to LodQuad"
+    );
+    assert!(
+        lod_items.iter().any(
+            |it| matches!(it, DrawItem::RectSlice { layer, .. } if *layer == LayerKey::new(8, 0))
+        ),
+        "macro metal bucket must stay exact RectSlice"
+    );
+
+    // Disable SREF BVH and verify exact parity against linear scan for both viewport query & pick
+    db.cells[top_id.index()].sref_bvh.clear();
+    let (lin_items, lin_stats) = query_viewport_collect(&db, &exact_cfg);
+    let lin_picks = pick_point(
+        &db,
+        top_id,
+        PointI64::new(cx, cy),
+        400,
+        usize::MAX,
+        None,
+        16,
+    );
+
+    assert_eq!(bvh_stats.srefs_visited, lin_stats.srefs_visited);
+    assert_eq!(bvh_stats.rects_referenced, lin_stats.rects_referenced);
+    assert_eq!(bvh_items.len(), lin_items.len());
+    assert_eq!(bvh_picks.len(), lin_picks.len());
+}

@@ -1,6 +1,7 @@
 //! 64-byte-aligned 4-wide flat BVH (`BvhNode4`) with non-inflating `u8` area-density HLOD.
 
 use bytemuck::{Pod, Zeroable};
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use rustlayout_core::RectI32;
 
@@ -163,6 +164,7 @@ pub fn build_rect_bvh4(rects: &[RectI32]) -> (Vec<BvhNode4>, u8, u32) {
     }
 
     let num_leaves = rects.len().div_ceil(BVH_LEAF_SIZE);
+    #[cfg(not(target_arch = "wasm32"))]
     let mut level: Vec<BuildEntry> = if num_leaves >= 4096 {
         (0..num_leaves)
             .into_par_iter()
@@ -173,6 +175,10 @@ pub fn build_rect_bvh4(rects: &[RectI32]) -> (Vec<BvhNode4>, u8, u32) {
             .map(|leaf_idx| make_leaf_entry(rects, leaf_idx))
             .collect()
     };
+    #[cfg(target_arch = "wasm32")]
+    let mut level: Vec<BuildEntry> = (0..num_leaves)
+        .map(|leaf_idx| make_leaf_entry(rects, leaf_idx))
+        .collect();
 
     build_bvh4_from_leaves(&mut level)
 }

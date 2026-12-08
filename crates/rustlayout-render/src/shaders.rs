@@ -465,8 +465,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(i32(frag_coord.x), i32(frag_coord.y));
-    let a = textureLoad(mask_a, px, 0).r > 0.05;
-    let b = textureLoad(mask_b, px, 0).r > 0.05;
+    let ta = textureLoad(mask_a, px, 0).rgb;
+    let tb = textureLoad(mask_b, px, 0).rgb;
+    let a = max(ta.r, max(ta.g, ta.b)) > 0.04;
+    let b = max(tb.r, max(tb.g, tb.b)) > 0.04;
     if (a && !b) {
         return xor_u.color_a_only;
     }
@@ -474,8 +476,146 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         return xor_u.color_b_only;
     }
     if (a && b) {
+        let d = abs(ta - tb);
+        if (max(d.r, max(d.g, d.b)) > 0.04) {
+            let lum_a = dot(ta, vec3<f32>(0.299, 0.587, 0.114));
+            let lum_b = dot(tb, vec3<f32>(0.299, 0.587, 0.114));
+            if (lum_b >= lum_a) {
+                return xor_u.color_b_only;
+            }
+            return xor_u.color_a_only;
+        }
         return xor_u.color_both;
     }
     discard;
+    return vec4<f32>(0.0);
+}
+"#;
+
+/// 2x2 mipmap downsample shader for `RG8Unorm` per-layer die overview masks (`R = fill`, `G = border`).
+/// Preserves thin isolated routing tracks via mild max-pooling blend while keeping area density faithful.
+pub const MIP_DOWNSAMPLE_WGSL: &str = r#"
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    var pos = vec2<f32>(-1.0, -1.0);
+    switch (vid) {
+        case 0u: { pos = vec2<f32>(-1.0, -1.0); }
+        case 1u: { pos = vec2<f32>(3.0, -1.0); }
+        default: { pos = vec2<f32>(-1.0, 3.0); }
+    }
+    return vec4<f32>(pos, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(src_tex));
+    let base = vec2<i32>(i32(frag_coord.x) * 2, i32(frag_coord.y) * 2);
+    let max_c = max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
+    let p00 = clamp(base, vec2<i32>(0, 0), max_c);
+    let p10 = clamp(base + vec2<i32>(1, 0), vec2<i32>(0, 0), max_c);
+    let p01 = clamp(base + vec2<i32>(0, 1), vec2<i32>(0, 0), max_c);
+    let p11 = clamp(base + vec2<i32>(1, 1), vec2<i32>(0, 0), max_c);
+
+    let s00 = textureLoad(src_tex, p00, 0).rg;
+    let s10 = textureLoad(src_tex, p10, 0).rg;
+    let s01 = textureLoad(src_tex, p01, 0).rg;
+    let s11 = textureLoad(src_tex, p11, 0).rg;
+
+    let avg = 0.25 * (s00 + s10 + s01 + s11);
+    let max_r = max(max(s00.r, s10.r), max(s01.r, s11.r));
+    // Gentle thin-wire preservation without inflating dense multi-layer stacks into pastel haze
+    let out_r = mix(avg.r, max_r, 0.12);
+    let out_g = avg.g * 0.72;
+    return vec4<f32>(out_r, out_g, 0.0, 1.0);
+}
+"#;
+
+/// Fullscreen trilinear-filtered per-layer overview mask compositor.
+/// Maps screen pixels to exact die overview UVs with live colors, stipples, opacity, and smooth borders.
+pub const OVERVIEW_COMPOSITE_WGSL: &str = r#"
+struct OverviewCompositeUniform {
+    fill_color: vec4<f32>,
+    frame_color: vec4<f32>,
+    // x = stipple_id, y = draw_stipple (0/1), z = draw_border (0/1), w = unused
+    params: vec4<u32>,
+    // x = u0, y = v0, z = scale_u, w = scale_v (exact f64-precomputed linear frag_coord -> UV)
+    uv_xform: vec4<f32>,
+    // x = opacity, y = mip_lod, z = unused, w = unused
+    extras: vec4<f32>,
+};
+
+@group(0) @binding(0) var mask_tex: texture_2d<f32>;
+@group(0) @binding(1) var mask_sampler: sampler;
+@group(0) @binding(2) var<storage, read> stipple_words: array<u32>;
+@group(0) @binding(3) var<uniform> layer: OverviewCompositeUniform;
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    var pos = vec2<f32>(-1.0, -1.0);
+    switch (vid) {
+        case 0u: { pos = vec2<f32>(-1.0, -1.0); }
+        case 1u: { pos = vec2<f32>(3.0, -1.0); }
+        default: { pos = vec2<f32>(-1.0, 3.0); }
+    }
+    return vec4<f32>(pos, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = layer.uv_xform.xy + frag_coord.xy * layer.uv_xform.zw;
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+        discard;
+        return vec4<f32>(0.0);
+    }
+
+    let m = textureSampleLevel(mask_tex, mask_sampler, uv, layer.extras.y);
+    let fill_cov = m.r;
+    let border_cov = m.g;
+    if (fill_cov <= 0.004 && border_cov <= 0.004) {
+        discard;
+        return vec4<f32>(0.0);
+    }
+
+    let draw_border = layer.params.z != 0u;
+    if (draw_border && layer.extras.y <= 0.25 && border_cov > 0.5) {
+        return vec4<f32>(layer.frame_color.rgb, 1.0);
+    }
+
+    var fill_alpha = 0.0;
+    if (fill_cov > 0.004) {
+        if (layer.params.y != 0u) {
+            let sx = u32(frag_coord.x) & 31u;
+            let sy = u32(frag_coord.y) & 31u;
+            let word = stipple_words[layer.params.x * 32u + sy];
+            let bit = (word >> sx) & 1u;
+            if (bit != 0u) {
+                fill_alpha = fill_cov * layer.extras.x;
+            } else if (fill_cov < 0.995) {
+                fill_alpha = fill_cov * layer.extras.x * 0.22;
+            }
+        } else {
+            fill_alpha = fill_cov * layer.extras.x;
+        }
+    }
+
+    if (draw_border && border_cov > 0.04) {
+        let border_fade = clamp(1.0 - layer.extras.y * 0.38, 0.20, 1.0);
+        let b_alpha = clamp(border_cov * border_fade * layer.extras.x, 0.0, 0.85);
+        let out_alpha = b_alpha + fill_alpha * (1.0 - b_alpha);
+        if (out_alpha <= 0.004) {
+            discard;
+            return vec4<f32>(0.0);
+        }
+        let out_rgb = (layer.frame_color.rgb * b_alpha + layer.fill_color.rgb * fill_alpha * (1.0 - b_alpha)) / out_alpha;
+        return vec4<f32>(out_rgb, out_alpha);
+    }
+
+    if (fill_alpha <= 0.004) {
+        discard;
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(layer.fill_color.rgb, fill_alpha);
 }
 "#;

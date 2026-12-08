@@ -43,6 +43,7 @@ impl GpuContext {
     ///
     /// # Errors
     /// Returns [`LayoutError::Render`] if no compatible GPU or software adapter is available.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new_headless() -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         Self::init_with_instance(instance, None)
@@ -52,25 +53,46 @@ impl GpuContext {
     ///
     /// # Errors
     /// Returns [`LayoutError::Render`] if adapter or device creation fails.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn init_with_instance(
         instance: wgpu::Instance,
         compatible_surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self> {
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .or_else(|_| {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
+        pollster::block_on(Self::init_with_instance_async(instance, compatible_surface))
+    }
+
+    /// Asynchronously creates a GPU context initialized alongside an optional compatible surface
+    /// (works on both native platforms and browser WebGPU under `wasm32`).
+    ///
+    /// # Errors
+    /// Returns [`LayoutError::Render`] if adapter or device creation fails.
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub async fn init_with_instance_async(
+        instance: wgpu::Instance,
+        compatible_surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Self> {
+        let adapter = match instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface,
-                force_fallback_adapter: true,
+                force_fallback_adapter: false,
                 apply_limit_buckets: false,
-            }))
-        })
-        .map_err(|err| LayoutError::Render(format!("no compatible wgpu adapter found: {err}")))?;
+            })
+            .await
+        {
+            Ok(adapter) => adapter,
+            Err(_) => instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::LowPower,
+                    compatible_surface,
+                    force_fallback_adapter: true,
+                    apply_limit_buckets: false,
+                })
+                .await
+                .map_err(|err| {
+                    LayoutError::Render(format!("no compatible wgpu adapter found: {err}"))
+                })?,
+        };
 
         let adapter_info = adapter.get_info();
         let supported = adapter.features();
@@ -84,8 +106,18 @@ impl GpuContext {
             required_features |= wgpu::Features::TIMESTAMP_QUERY;
         }
 
-        // Request adapter's full storage/buffer limits capped at safe bounds so multi-GB slabs fit cleanly.
+        // Request adapter's safe storage/buffer/texture limits without exceeding adapter capabilities.
         let adapter_limits = adapter.limits();
+        #[cfg(target_arch = "wasm32")]
+        let required_limits = wgpu::Limits {
+            max_storage_buffer_binding_size: adapter_limits
+                .max_storage_buffer_binding_size
+                .min(256 * 1024 * 1024),
+            max_buffer_size: adapter_limits.max_buffer_size.min(512 * 1024 * 1024),
+            max_texture_dimension_2d: adapter_limits.max_texture_dimension_2d.min(8192),
+            ..adapter_limits
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let required_limits = wgpu::Limits {
             max_storage_buffer_binding_size: adapter_limits
                 .max_storage_buffer_binding_size
@@ -95,15 +127,17 @@ impl GpuContext {
             ..wgpu::Limits::default()
         };
 
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("rustlayout-device"),
-            required_features,
-            required_limits: required_limits.clone(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-        }))
-        .map_err(|err| LayoutError::Render(format!("wgpu device creation failed: {err}")))?;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("rustlayout-device"),
+                required_features,
+                required_limits: required_limits.clone(),
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .map_err(|err| LayoutError::Render(format!("wgpu device creation failed: {err}")))?;
 
         let capabilities = AdapterCapabilities {
             adapter_name: adapter_info.name,

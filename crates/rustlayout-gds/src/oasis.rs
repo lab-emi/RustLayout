@@ -3,18 +3,21 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
-use std::time::Instant;
 
 use flate2::read::DeflateDecoder;
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use rustlayout_core::{
     Affine2D, LayerKey, LayoutError, LayoutUnits, PointI32, PointI64, RectI32, ResourceLimits,
     Result,
 };
+use web_time::Instant;
 
 use crate::geometry::{detect_axis_aligned_rect, path_bbox};
 use crate::hierarchy::{collect_library_layers, resolve_hierarchy_and_bboxes};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::mmap::map_readonly_file;
 use crate::model::{
     ArefRecord, CellId, LayerShapes, ParseTimings, ParsedCell, ParsedLayout, PathRecord,
@@ -34,6 +37,7 @@ pub fn is_oasis_bytes(bytes: &[u8]) -> bool {
 ///
 /// # Errors
 /// Returns a structured [`LayoutError`] on I/O, malformed OASIS syntax, cycle, or resource limits.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_oasis_file(path: &Path, limits: &ResourceLimits) -> Result<ParsedLayout> {
     let mmap = map_readonly_file(path, limits)?;
     parse_oasis_bytes(&mmap, limits)
@@ -1347,26 +1351,32 @@ fn expand_cblocks_parallel(data: &[u8], limits: &ResourceLimits) -> Result<(Vec<
         return Ok((body.to_vec(), 0));
     }
 
-    // Parallel RFC1951 raw-deflate inflation of all CBLOCKs across CPU cores!
+    let inflate_seg = |seg: Segment<'_>| match seg {
+        Segment::Raw(s) => Ok(s.to_vec()),
+        Segment::Compressed {
+            payload,
+            uncompressed_len,
+        } => {
+            let dec = DeflateDecoder::new(payload);
+            let mut buf = Vec::with_capacity(uncompressed_len);
+            dec.take((uncompressed_len as u64).saturating_add(64))
+                .read_to_end(&mut buf)
+                .map_err(|e| LayoutError::InvalidOasisRecord {
+                    offset: 0,
+                    message: format!("OASIS CBLOCK deflate inflate failed: {e}"),
+                })?;
+            Ok(buf)
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let inflated: Vec<Vec<u8>> = segments
         .into_par_iter()
-        .map(|seg| match seg {
-            Segment::Raw(s) => Ok(s.to_vec()),
-            Segment::Compressed {
-                payload,
-                uncompressed_len,
-            } => {
-                let dec = DeflateDecoder::new(payload);
-                let mut buf = Vec::with_capacity(uncompressed_len);
-                dec.take((uncompressed_len as u64).saturating_add(64))
-                    .read_to_end(&mut buf)
-                    .map_err(|e| LayoutError::InvalidOasisRecord {
-                        offset: 0,
-                        message: format!("OASIS CBLOCK deflate inflate failed: {e}"),
-                    })?;
-                Ok(buf)
-            }
-        })
+        .map(inflate_seg)
+        .collect::<Result<Vec<_>>>()?;
+    #[cfg(target_arch = "wasm32")]
+    let inflated: Vec<Vec<u8>> = segments
+        .into_iter()
+        .map(inflate_seg)
         .collect::<Result<Vec<_>>>()?;
 
     let total: usize = inflated.iter().map(Vec::len).sum();

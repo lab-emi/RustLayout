@@ -1,33 +1,36 @@
 //! Phase 1 parallel thread-local arena GDSII decoder and low-peak-RAM layer merger.
 
 use std::collections::{BTreeMap, HashMap};
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::File;
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
-use std::time::Instant;
 
 use flate2::read::GzDecoder;
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use rustlayout_core::{
     Affine2D, LayerKey, LayoutError, Linear2D, PointI32, PointI64, RectI32, ResourceLimits, Result,
     TransformD4, decode_ibm_real8,
 };
+use web_time::Instant;
 
 use crate::geometry::{detect_axis_aligned_rect, path_bbox};
 use crate::hierarchy::{collect_library_layers, resolve_hierarchy_and_bboxes};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::mmap::map_readonly_file;
 use crate::model::{
     ArefRecord, CellId, LayerShapes, ParseTimings, ParsedCell, ParsedLayout, PathRecord,
     PolygonRecord, PropertyRecord, SrefRecord, TextRecord,
 };
-use crate::scanner::{
-    ScanIndex, decode_gds_string, is_canonical_rect64, op, scan_gds_file_streaming,
-    scan_gds_structure,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::scanner::scan_gds_file_streaming;
+use crate::scanner::{ScanIndex, decode_gds_string, is_canonical_rect64, op, scan_gds_structure};
 
 /// File size threshold (`32 MiB`) above which Unix builds stream via `pread` instead of mapping
 /// the whole file into process RSS.
+#[cfg(not(target_arch = "wasm32"))]
 const STREAMING_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Parses a GDSII file from disk using two-phase parallel decoding.
@@ -38,6 +41,7 @@ const STREAMING_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 ///
 /// # Errors
 /// Returns a structured [`LayoutError`] on I/O, malformed syntax, cycle, or resource-cap failures.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_gds_file(path: &Path, limits: &ResourceLimits) -> Result<ParsedLayout> {
     let mut file = File::open(path).map_err(|err| LayoutError::io(path, err))?;
     let meta = file.metadata().map_err(|err| LayoutError::io(path, err))?;
@@ -155,8 +159,17 @@ pub fn parse_gds_bytes(data: &[u8], limits: &ResourceLimits) -> Result<ParsedLay
     let tasks = collect_chunk_tasks(&scan);
     let chunks_processed = tasks.len();
 
+    #[cfg(not(target_arch = "wasm32"))]
     let decoded_chunks: Vec<(usize, DecodedChunk)> = tasks
         .into_par_iter()
+        .map(|(cell_idx, range)| {
+            let chunk = decode_chunk(data, range, 0, limits)?;
+            Ok((cell_idx, chunk))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    #[cfg(target_arch = "wasm32")]
+    let decoded_chunks: Vec<(usize, DecodedChunk)> = tasks
+        .into_iter()
         .map(|(cell_idx, range)| {
             let chunk = decode_chunk(data, range, 0, limits)?;
             Ok((cell_idx, chunk))
@@ -418,9 +431,18 @@ fn merge_multi_chunk_cell(
                 dst_slices.push(head);
                 remaining = tail;
             }
+            #[cfg(not(target_arch = "wasm32"))]
             dst_slices
                 .into_par_iter()
                 .zip(parts.par_iter_mut())
+                .for_each(|(dst, part)| {
+                    dst.copy_from_slice(&part.rects);
+                    part.rects = Vec::new();
+                });
+            #[cfg(target_arch = "wasm32")]
+            dst_slices
+                .into_iter()
+                .zip(parts.iter_mut())
                 .for_each(|(dst, part)| {
                     dst.copy_from_slice(&part.rects);
                     part.rects = Vec::new();

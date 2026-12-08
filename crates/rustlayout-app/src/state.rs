@@ -1054,6 +1054,8 @@ impl WorkbenchState {
             border_width_px: 1.0,
             enforce_upload_budget: self.in_motion,
             enable_layer_cache: true,
+            enable_overview_cache: true,
+            overview_interactive: self.in_motion,
             max_query_items: if self.in_motion { 60_000 } else { 200_000 },
         }
     }

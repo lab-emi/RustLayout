@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use rustlayout_core::{LayerKey, PointI32, RectI32};
 use rustlayout_db::{LayerBucketMeta, LayoutDb};
@@ -159,6 +160,7 @@ impl VramPool {
     ///
     /// Returns `None` only when `enforce_upload_budget == true` and the per-frame staging budget
     /// has been exhausted (allowing the caller to render an instant zero-hitch HLOD proxy for 1 frame!).
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub fn get_or_upload_rect_chunk(
         &mut self,
         device: &wgpu::Device,
@@ -231,6 +233,7 @@ impl VramPool {
 
     /// Lazily triangulates and uploads one `POLY_CHUNK_LEN` chunk of polygons (or `PATH_CHUNK_ID`
     /// for paths) of `(cell, bucket)` into VRAM, respecting `enforce_upload_budget`.
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub fn get_or_build_poly_chunk(
         &mut self,
         device: &wgpu::Device,
@@ -290,7 +293,12 @@ impl VramPool {
             let end = (start + POLY_CHUNK_LEN as usize).min(bucket.polys.len());
             if start < end {
                 let slice = &bucket.polys[start..end];
-                if slice.len() >= 32 {
+                #[cfg(not(target_arch = "wasm32"))]
+                let use_par = slice.len() >= 32;
+                #[cfg(target_arch = "wasm32")]
+                let use_par = false;
+                if use_par {
+                    #[cfg(not(target_arch = "wasm32"))]
                     let per_poly: Vec<(&[PointI32], Vec<u32>)> = slice
                         .par_iter()
                         .filter_map(|poly| {
@@ -302,6 +310,8 @@ impl VramPool {
                             }
                         })
                         .collect();
+                    #[cfg(target_arch = "wasm32")]
+                    let per_poly: Vec<(&[PointI32], Vec<u32>)> = Vec::new();
                     for (verts, tris) in per_poly {
                         let base = all_verts.len() as u32;
                         all_verts.extend_from_slice(verts);
