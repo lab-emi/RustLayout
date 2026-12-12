@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+
+[package]
+name = "rustlayout-edit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Editable .rlayout document (rustlayout.design.v1), transactional rustlayout.edit.v1 ops, 512-step per-cell Arc undo, and incremental LayoutDb compilation"
+
+[dependencies]
+rustlayout-core.workspace = true
+rustlayout-db.workspace = true
+rustlayout-gds.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

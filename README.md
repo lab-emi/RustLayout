@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <strong>Clean-room, 100% pure-Rust, GPU-accelerated GDSII / OASIS IC layout viewer, exact-DBU geometric XOR verifier &amp; signoff heatmap overlay engine (KLayout viewer/XOR alternative).</strong><br>
-  120–400+ FPS Retina GPU rendering · 55 ms 4K headless render · 20/20 KLayout-verified exact-DBU XOR · 0.048 ms <code>.rlay</code> cache · Zero C/C++ FFI<br><br>
+  <strong>Clean-room, 100% pure-Rust, GPU-accelerated GDSII / OASIS IC layout viewer, editable custom analog/RF layout workbench (3-PDK PCells, live DRC, SDL/ECO, A* router &amp; Tier 2 LEF export), exact-DBU geometric XOR verifier &amp; signoff heatmap overlay engine.</strong><br>
+  120–400+ FPS Retina GPU rendering · 55 ms 4K headless render · 3-PDK DRC-0/RCX-verified PCells · 0-DBU XOR GDS export &amp; 512-step undo · 20/20 KLayout-verified XOR · 0.048 ms <code>.rlay</code> cache · Zero C/C++ FFI<br><br>
   <a href="https://lab-emi.github.io/RustEDA/modules/rustlayout/">Documentation</a> ·
   <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
   <a href="docs/benchmarks.md">Benchmarks</a> ·
@@ -26,7 +26,8 @@ Legacy IC layout viewers stall for seconds on multi-gigabyte tapeout files, drop
 - **Native Multi-Touch Trackpad & Modern CAD Ergonomics**: Built directly on `winit` + `wgpu` + `egui_dock` with **cursor-anchored macOS trackpad pinch-to-zoom**, buttery smooth two-finger pan/scroll with exponential camera damping, crisp HiDPI/Retina scaling, **0% idle CPU/GPU (`ControlFlow::Wait`)**, a full desktop menu bar (`File`, `Edit`, `View`, `Layers`, `Tools`, `Diff`, `Window`, `Help`) with native OS file/export dialogs, recent files, magnetic corner/midpoint/edge-snapping rulers, and familiar KLayout hotkeys (`F`, `G`, `R`, `S`, `Z`, `0..9`, `*`, `[`/`]`, `Cmd/Ctrl+K`).
 - **5–13× Faster Multi-Format Parsing & `0.048 ms` Zero-Copy Reopen**: Two-phase parallel `pread` GDSII ingestion (keeping peak RAM at **0.49×–0.61× file size**), pure-Rust `.gds.gz` decompression, and a clean-room **SEMI P39 OASIS (`.oas`)** parser with parallel `CBLOCK` inflation and unexpanded `AREF` mapping. Save once to a 64-byte-aligned `.rlay` cache to reopen a **2 GiB chip in `0.048 ms`** and a **5 GiB chip in `0.184 ms`**.
 - **Exact-DBU Geometric XOR (`--exact-dbu`) & `66.9 FPS` GPU Visual Diff**: Exact scanline geometric XOR catches **20 / 20** KLayout-verified mutants with exact `DBU²` area parity (`0.246 s` on `100 MiB` perturbed SoC), complementing live GPU visual diff (`A \ B` Copper, `B \ A` Mint) at **66.9 FPS** on Retina 3K with `1.00000` IoU at `100 nm` zoom across `±500 mm` wafers (`±10⁹` DBU).
-- **Signoff Heatmap & Violation Overlay Compositing (`rustlayout.overlay.v1`)**: Renders headless 4K chip PNGs in **55.1 ms** and composites DRC markers (`RustDRC`), LVS mismatch coordinates (`RustLVS`), IR-drop/EM heatmaps (`RustROAD`), and parasitic hotspots (`RustRCX`) directly onto GDSII/OASIS layouts, with `--watch-focus <json>` cross-probing from `RustEDA`.
+- **Signoff Heatmap, Violation Overlay Compositing (`rustlayout.overlay.v1`) & Bi-Directional Semantic Cross-Probing (`rusteda.focus.v1`)**: Renders headless 4K chip PNGs in **55.1 ms**, composites DRC markers (`RustDRC`), LVS mismatch coordinates (`RustLVS`), IR-drop/EM heatmaps (`RustROAD`), and parasitic hotspots (`RustRCX`) directly onto GDSII/OASIS layouts, and exchanges semantic `rusteda.focus.v1` focus targets (`Instance`, `Net`, `Pin`, `DrcMarker`, `LvsMismatch`) bi-directionally with `RustSchem` and `RustEDA Studio`.
+- **Editable Custom Analog/RF Layout (`.rlayout`), Clean-Room 3-PDK PCells, Live DRC, SDL/ECO & Tier 2 LEF Export**: Features a deterministic editable IR (`rustlayout-edit`) with 512-step undo/redo, exact `0`-DBU XOR GDSII streamout (`rustlayout-gds::GdsWriter`), and **byte-identical GUI == CLI op-journal replay** (`rustlayout edit --ops --base-rev`). Clean-room 3-PDK PCell grids (`rustlayout-pcell` for **IHP SG13G2**, **SKY130A**, and **GF180MCU D** — MOSFETs, MIM/MOM caps, poly resistors, guard rings, via arrays, and IHP `npn13G2` HBTs) pass **100% real `RustDRC` (0 violations) and `RustRCX` recovery** across every grid point. Includes two-tier live DRC (`rustlayout-tech` local checks + full `RustDRC`), non-destructive schematic-driven layout ECO (`rustlayout-sdl`, leaving `68/68` unrelated records byte-identical on resize+add ECO), multi-layer A* routing (`rustlayout-route`), and `rustlayout abstract-export` (`rustlayout-lef`) verifying `conforming` vs `deviation` against Tier 1 pin contracts (verified end-to-end on the 47-device IHP `sar_analog` macro: `0` DRC, `91/91` `RustLVS`, and strict-15-port `RustRCX` PEX).
 - **Full KLayout `.lyp` Fidelity, `RustDRC` Shared Foundation & Safety by Construction**: Parses and exports KLayout `.lyp` XML with 32×32 screen-space stipple bitmasks plus built-in open-PDK presets (`SKY130A`, `IHP SG13G2`, `GF180MCU D`). Its `rustlayout-core` and `rustlayout-gds` crates also power `RustDRC`'s exact-DBU layout ingestion. Verified **100% geometric parity vs. KLayout 0.30.13** with zero panics across 800+ mutated GDS/OASIS fuzz cases.
 
 ---
@@ -65,12 +66,18 @@ All measurements come from paired quiet-host same-host runs on Apple M6 (12 core
 | Crate | Responsibility |
 | --- | --- |
 | `rustlayout-core` | Exact `i32`/`i64` DBU geometry, D4/affine transforms, IBM excess-64 `real8`, camera decomposition, `ResourceLimits`, `LayoutError`. |
-| `rustlayout-gds` | Parallel `pread`/`mmap` GDSII parser, `.gds.gz` decompression, clean-room SEMI P39 OASIS parser (`CBLOCK` parallel inflate, unexpanded `AREF`s), cyclic DAG guard. |
+| `rustlayout-gds` | Parallel `pread`/`mmap` GDSII parser, `.gds.gz` decompression, deterministic `GdsWriter` streamout (0-DBU XOR round-trip), clean-room SEMI P39 OASIS parser (`CBLOCK` parallel inflate, unexpanded `AREF`s), cyclic DAG guard. |
 | `rustlayout-db` | SoA geometry arenas, 32-bit Hilbert spatial sorting, 128-byte 4-wide `BvhNode4` HLOD, O(1) `AREF` frustum clamping, hierarchical picker, `.rlay` mmap cache. |
+| `rustlayout-edit` | Deterministic editable `.rlayout` IR, 15 geometry/hierarchy edit operations, 512-step undo/redo, op-journal replay, and canonical SHA-256 revisions. |
+| `rustlayout-tech` | Built-in 3-PDK design-rule tables (`IHP SG13G2`, `SKY130A`, `GF180MCU D`) and instant Tier-1 local live DRC checks. |
+| `rustlayout-pcell` | Clean-room 3-PDK analog/RF PCell generators (MOSFETs, MIM/MOM caps, poly resistors, guard rings, via arrays, `npn13G2` HBTs) verified to `0` real `RustDRC` + `RustRCX` recovery. |
+| `rustlayout-sdl` | Schematic-Driven Layout (SDL) sync, non-destructive ECO plans, and `backannotate` connectivity helpers. |
+| `rustlayout-route` | Multi-layer grid A* analog/macro signal router with via insertion and keepout awareness. |
+| `rustlayout-lef` | Tier 2 `CLASS BLOCK` LEF writer and Tier 1 pin-contract conformance verifier (`conforming` / `deviation`). |
 | `rustlayout-style` | KLayout `.lyp` XML reader/writer, 32×32 GPU stipple catalog, Signal Forge v2 & open-PDK presets (`SKY130A`, `IHP SG13G2`, `GF180MCU D`). |
 | `rustlayout-render` | GUI-agnostic `wgpu` engine (headless PNG & embeddable via `GpuContext::from_external`), 16-bit integer-split WGSL shaders, compute culler, LRU VRAM pool, per-layer mask & BindGroup cache, `XorDiffCache`, pan tile-shift, and Rayon multi-threaded CPU rasterizer (`cpu_raster.rs`). |
-| `rustlayout-app` | `winit` + `wgpu` + `egui` + `egui_dock` Signal Forge v2 desktop workbench: menu bar, native file dialogs, trackpad pinch-zoom, 100k+ virtualized cell tree, magnetic rulers, bookmarks, `--watch-focus` cross-probing. |
-| `rustlayout-cli` | Unified `rustlayout` CLI (`view`, `info`, `query`, `cache`, `render`, `diff`, `bench`, `png-iou`, `pex`) with global `--device <auto|cpu|gpu|metal|cuda>` (default `auto`), `--threads 0`, `--format <text|json>`, and `rusteda.v1` JSON output. |
+| `rustlayout-app` | `winit` + `wgpu` + `egui` + `egui_dock` Signal Forge v2 desktop workbench: menu bar, native file dialogs, trackpad pinch-zoom, 100k+ virtualized cell tree, interactive editing & undo/redo, magnetic rulers, bookmarks, bi-directional `rusteda.focus.v1` cross-probing. |
+| `rustlayout-cli` | Unified `rustlayout` CLI (`view`, `info`, `query`, `cache`, `render`, `diff`, `bench`, `png-iou`, `pex`, `new`, `edit`, `export-gds`, `sdl`, `check`, `abstract-export`, `backannotate`, `focus`) with global `--device <auto|cpu|gpu|metal|cuda>` (default `auto`), `--threads 0`, `--format <text|json>`, and `rusteda.v1` JSON output. |
 | `rustlayout-benchgen` | Deterministic canonical, hostile-fuzz, and multi-GB synthetic GDSII stress suite generator. |
 
 See [Architecture](docs/architecture.md) for the full design breakdown.
@@ -108,13 +115,21 @@ cargo build --release -p rustlayout-cli
 
 # Scripted Retina 3024x1964 GPU flythrough & layer-toggle benchmark (--device auto selects Metal/Vulkan GPU)
 ./target/release/rustlayout bench chip.rlay --frames 600 --width 3024 --height 1964 --max-vram-mib 512 --device auto --format json
+
+# Custom analog/RF layout editing, SDL/ECO, checks & Tier 2 LEF abstract conformance
+./target/release/rustlayout new --top sar_analog --pdk ihp-sg13g2 --out sar_analog.rlayout --format json
+./target/release/rustlayout edit sar_analog.rlayout --ops ops.json --base-rev <rev> --format json
+./target/release/rustlayout export-gds sar_analog.rlayout --out sar_analog.gds --format json
+./target/release/rustlayout sdl sync --rlayout sar_analog.rlayout --cdl sar_analog.cdl --pdk ihp-sg13g2 --apply --route --format json
+./target/release/rustlayout check sar_analog.rlayout --pdk ihp-sg13g2 --cdl sar_analog.cdl --drc --lvs --pex --format json
+./target/release/rustlayout abstract-export sar_analog.rlayout --pdk ihp-sg13g2 --contract contract.json --out-lef sar_analog.lef --format json
 ```
 
 ---
 
 ## Scope & Current Limits
 
-- **Read-only inspection, rendering & diff toolkit**: RustLayout currently focuses on ultra-fast viewing, hierarchical picking, magnetic measurement, headless rendering, `.lyp` editing/export, `.rlay` caching, and real-time GPU XOR diff. Interactive polygon editing, GDSII/OASIS streamout modification, and DRC/LVS rule-deck execution remain outside current scope.
+- **Editable `.rlayout` & GDSII streamout scope**: RustLayout supports full interactive and scripted `.rlayout` editing, 3-PDK PCell instantiation, non-destructive SDL ECO, multi-layer A* routing, deterministic GDSII streamout (`export-gds`, verified to `0`-DBU XOR), and Tier 2 LEF export (`abstract-export`), while invoking `RustDRC`, `RustLVS`, and `RustRCX` for full verification (`rustlayout check`). OASIS (`.oas`) remains read-only input; official foundry tapeout signoff still uses the foundry's rule decks.
 - **Dense curvilinear polygon streaming**: On the 512 MiB `curvilinear_500mb` stress test (all 32-vertex curves), chunked lazy triangulation holds peak VRAM within the 1,024 MiB cap (`892 MiB`) at `16.22 ms` P50 (`62 FPS`), slower than rectangular metal/SRAM workloads (`2.50–2.82 ms` P50) while triangulation warms up.
 - **Benchmark host scope**: Headline GPU and parse timings in [docs/benchmarks/receipt.json](docs/benchmarks/receipt.json) were measured on a single Apple M6 (Metal) quiet host; Linux Vulkan/DX12 throughput scales with adapter bandwidth and driver support.
 

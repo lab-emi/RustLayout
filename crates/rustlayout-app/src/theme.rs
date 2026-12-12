@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 //! Signal Forge v2 color palette and `egui` theme configuration (dark + light modes).
 
 use egui::{Color32, CornerRadius, Stroke, Style, Visuals};
@@ -18,6 +21,8 @@ pub const SF_COPPER: Color32 = Color32::from_rgb(0xF0, 0x8A, 0x4B);
 pub const SF_MINT: Color32 = Color32::from_rgb(0x4A, 0xDB, 0xC0);
 /// Signal Forge v2 muted slate label `#9EB1C0`.
 pub const SF_SLATE: Color32 = Color32::from_rgb(0x9E, 0xB1, 0xC0);
+/// Signal Forge amber (ECO / pending-review banners).
+pub const SF_AMBER: Color32 = Color32::from_rgb(0xF2, 0xB5, 0x44);
 
 /// Applies the Signal Forge v2 dark or light CAD theme to `ctx`.
 pub fn apply_theme(ctx: &egui::Context, dark: bool) {

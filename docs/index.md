@@ -1,11 +1,11 @@
 ---
-title: RustLayout — Pure-Rust GPU GDSII/OASIS Layout Viewer, Exact-DBU XOR & Overlays
-description: Clean-room pure-Rust wgpu GDSII/OASIS IC layout viewer (KLayout viewer/XOR alternative): 120-400+ FPS Retina GPU rendering, 0.048 ms .rlay cache, 20/20 KLayout-parity exact-DBU XOR, and DRC/LVS/IR-drop heatmap overlays.
+title: RustLayout — Pure-Rust GPU GDSII/OASIS Layout Viewer, Custom Analog Editor, 3-PDK PCells & Exact-DBU XOR
+description: Clean-room pure-Rust wgpu GDSII/OASIS IC layout viewer and custom analog/RF layout editor: 120-400+ FPS Retina GPU rendering, 3-PDK DRC-0/RCX-verified PCells, SDL/ECO, A* router, Tier 2 LEF export, 0.048 ms .rlay cache, and 20/20 KLayout-parity exact-DBU XOR.
 ---
 
 # RustLayout
 
-Clean-room, 100% pure-Rust, GPU-accelerated **GDSII / `.gds.gz` / SEMI P39 OASIS** IC layout viewer, zero-copy `.rlay` spatial cache, **exact-DBU geometric XOR verifier** (`20/20` KLayout mutants), **55 ms 4K renderer**, and **`rustlayout.overlay.v1`** signoff heatmap compositor.
+Clean-room, 100% pure-Rust, GPU-accelerated **GDSII / `.gds.gz` / SEMI P39 OASIS** IC layout viewer, **editable custom analog/RF layout workbench** (`.rlayout` IR, clean-room 3-PDK PCells, two-tier live DRC, non-destructive SDL/ECO, multi-layer A* routing, deterministic GDSII streamout, and Tier 2 LEF `abstract-export`), zero-copy `.rlay` spatial cache, **exact-DBU geometric XOR verifier** (`20/20` KLayout mutants), **55 ms 4K renderer**, and **`rustlayout.overlay.v1` / `rusteda.focus.v1`** signoff & cross-probing engine.
 
 [All RustEDA modules](https://lab-emi.github.io/RustEDA/) · [Benchmarks](benchmarks.md) · [Architecture](architecture.md) · [Repository](https://github.com/lab-emi/RustLayout)
 
@@ -19,6 +19,7 @@ Clean-room, 100% pure-Rust, GPU-accelerated **GDSII / `.gds.gz` / SEMI P39 OASIS
 - **Exact-DBU Geometric XOR (`--exact-dbu`) & `rustlayout.overlay.v1` Signoff Heatmaps**: Catches **20 / 20** KLayout-verified mutants with exact `DBU²` area parity (`0.246 s` on `100 MiB` perturbed SoC), renders headless 4K PNGs in **55.1 ms**, and composites DRC (`RustDRC`), LVS (`RustLVS`), IR-drop/EM (`RustROAD`), and parasitic (`RustRCX`) heatmaps directly onto GDSII/OASIS.
 - **Native multi-touch trackpad & desktop CAD UX**: Cursor-anchored macOS trackpad pinch-to-zoom, smooth scroll/pan damping, crisp HiDPI rendering, 0% idle CPU/GPU (`ControlFlow::Wait`), full desktop menu bar (`File`, `Edit`, `View`, `Layers`, `Tools`, `Diff`, `Window`, `Help`), magnetic corner/midpoint/edge-snapping rulers, and KLayout hotkeys.
 - **5–13× faster multi-format ingestion & `0.048 ms` zero-copy reopen**: Parallel `pread` GDSII (0.49×–0.61× RAM), pure-Rust `.gds.gz`, clean-room SEMI P39 OASIS (`.oas`) with parallel `CBLOCK` inflation, and 64-byte-aligned `.rlay` mmap spatial caches.
+- **Editable `.rlayout` IR, 3-PDK PCells, Live DRC, SDL/ECO & Tier 2 LEF Export**: Supports interactive and CLI-scriptable (`rustlayout edit --ops --base-rev`, byte-identical GUI == CLI) layout editing with 512-step undo/redo and `0`-DBU XOR GDSII export (`GdsWriter`). Clean-room 3-PDK PCell grids (`IHP SG13G2`, `SKY130A`, `GF180MCU D`) pass **100% real `RustDRC` (`0` violations) and `RustRCX` recovery**, paired with non-destructive SDL ECO (`68/68` unrelated records byte-identical), multi-layer A* routing, `rustlayout abstract-export` contract conformance, and bi-directional `rusteda.focus.v1` cross-probing with `RustSchem` and `RustEDA Studio`.
 - **100% pure Rust, zero C/C++ FFI**: Workspace-wide `#![deny(unsafe_code)]`, explicit hostile-input resource caps, shared with `RustDRC`, verified 100% geometric parity vs. KLayout 0.30.13, and zero panics across 800+ mutated GDS/OASIS fuzz cases.
 
 <picture>
@@ -49,6 +50,6 @@ Paired quiet-host same-host runs on Apple M6 (12 cores, 32 GiB RAM, Metal) recor
 
 ## Known Limits
 
-- RustLayout is currently a read-only layout viewer, renderer, cache builder, and GPU XOR diff engine; interactive polygon editing, GDSII/OASIS writing, and DRC/LVS rule-deck execution remain outside current scope.
+- RustLayout supports `.rlayout` editing, 3-PDK PCells, SDL/ECO, A* routing, deterministic GDSII streamout, and Tier 2 LEF export while orchestrating `RustDRC`, `RustLVS`, and `RustRCX` via `rustlayout check`; OASIS (`.oas`) remains read-only input, and official foundry tapeout signoff still uses the foundry's rule decks.
 - Dense all-curvilinear workloads (`curvilinear_500mb`) warm up chunked polygon triangulation at `16.22 ms` P50 (`62 FPS`, `892 MiB` peak VRAM) versus `2.50–2.82 ms` P50 on rectangular SRAM/metal layouts.
 - Published timings reflect a single Apple M6 (Metal) quiet host; Vulkan/DX12 throughput depends on platform GPU drivers.

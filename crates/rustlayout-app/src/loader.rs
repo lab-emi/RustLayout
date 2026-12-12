@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 //! Non-blocking background layout ingestion & RustEDA cross-probe focus file watcher.
 
 use std::path::{Path, PathBuf};
@@ -8,6 +11,7 @@ use std::time::{Instant, SystemTime};
 use rustlayout_core::ResourceLimits;
 use rustlayout_db::LayoutDb;
 
+use crate::focus::{FocusPayload, read_focus_payload};
 use crate::tools::CrossProbeFocus;
 
 /// Target slot for an asynchronous layout load.
@@ -131,7 +135,7 @@ impl BackgroundLoader {
             .name(format!("rustlayout-loader-{target:?}"))
             .spawn(move || {
                 let t0 = Instant::now();
-                match LayoutDb::open(&path, &limits) {
+                match rustlayout_edit::open_layout_db(&path, &limits) {
                     Ok(db) => {
                         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                         let _ = tx.send(LoadEvent::Finished {
@@ -207,7 +211,7 @@ impl BackgroundLoader {
 #[derive(Debug)]
 pub struct FocusWatcher {
     path: PathBuf,
-    last_mtime: Option<SystemTime>,
+    last_stamp: Option<(SystemTime, u64)>,
     last_check: Instant,
 }
 
@@ -217,7 +221,7 @@ impl FocusWatcher {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            last_mtime: None,
+            last_stamp: None,
             last_check: Instant::now()
                 .checked_sub(std::time::Duration::from_secs(10))
                 .unwrap_or_else(Instant::now),
@@ -230,20 +234,32 @@ impl FocusWatcher {
         &self.path
     }
 
-    /// Checks whether the JSON focus file changed since the last poll (throttled to ~200 ms).
-    pub fn poll(&mut self) -> Option<CrossProbeFocus> {
+    /// Checks whether the JSON focus file changed since the last poll (throttled to ~200 ms) and
+    /// parses it as either a semantic `rusteda.focus.v1` message or a legacy
+    /// `rustlayout.focus.v1` coordinate payload.
+    ///
+    /// A change is an `(mtime, length)` stamp change; a file that does not parse yet (e.g. caught
+    /// mid-write by a non-atomic producer) is retried on the next poll.
+    pub fn poll_payload(&mut self) -> Option<FocusPayload> {
         if self.last_check.elapsed().as_millis() < 200 {
             return None;
         }
         self.last_check = Instant::now();
         let meta = std::fs::metadata(&self.path).ok()?;
-        let mtime = meta.modified().ok()?;
-        if self.last_mtime == Some(mtime) {
+        let stamp = (meta.modified().ok()?, meta.len());
+        if self.last_stamp == Some(stamp) {
             return None;
         }
-        let text = std::fs::read_to_string(&self.path).ok()?;
-        let focus: CrossProbeFocus = serde_json::from_str(&text).ok()?;
-        self.last_mtime = Some(mtime);
-        Some(focus)
+        let payload = read_focus_payload(&self.path).ok()?;
+        self.last_stamp = Some(stamp);
+        Some(payload)
+    }
+
+    /// Legacy coordinate-only poll: like [`Self::poll_payload`] but drops semantic messages.
+    pub fn poll(&mut self) -> Option<CrossProbeFocus> {
+        match self.poll_payload()? {
+            FocusPayload::Legacy(focus) => Some(focus),
+            FocusPayload::Semantic(_) => None,
+        }
     }
 }

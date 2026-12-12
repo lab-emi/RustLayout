@@ -1,0 +1,5 @@
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: 2026 RustEDA contributors
+
+Byte-identical vendored copy of modules/RustDRC/fixtures/pdk/sky130A-drc-deck.json (checked by
+crates/rustlayout-tech/tests/deck_sync.rs whenever the sibling RustDRC checkout is present).

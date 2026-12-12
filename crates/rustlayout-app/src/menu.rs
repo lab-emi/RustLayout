@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 //! Desktop CAD menu bar (`File`, `Edit`, `View`, `Layers`, `Tools`, `Diff`, `Window`, `Help`)
 //! and companion informational modals (`Layout Info`, `Keyboard Shortcuts`, `About RustLayout`).
 
@@ -29,6 +32,15 @@ pub enum AppAction {
     ExportPngDialog,
     /// Open native OS save dialog to write a zero-copy `.rlay` cache in the background.
     SaveRlayDialog,
+    /// Create a new empty editable `.rlayout` document (native save dialog picks the path).
+    NewRlayoutDialog,
+    /// Save the editable document under a new `.rlayout` path.
+    SaveRlayoutAsDialog,
+    /// Export the editable document to deterministic `.gds`.
+    ExportGdsDialog,
+    /// Apply a `rustlayout.edit.v1` op batch (e.g. a reviewed `sdl sync --out-ops` ECO) to the
+    /// editable document as one undoable edit.
+    ApplyOpsDialog,
     /// Exit the desktop application cleanly.
     Quit,
 }
@@ -96,7 +108,7 @@ pub fn draw_menu_bar(
 ) {
     egui::MenuBar::new().ui(ui, |ui| {
         draw_file_menu(ui, state, bridge);
-        draw_edit_menu(ui, state);
+        draw_edit_menu(ui, state, bridge);
         draw_view_menu(ui, state, bridge);
         draw_layers_menu(ui, state, bridge);
         draw_tools_menu(ui, state);
@@ -157,6 +169,20 @@ fn draw_file_menu(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewport
 
         if menu_item(ui, "Open Layout...", &cmd_shortcut("O"), true) {
             bridge.push_action(AppAction::OpenLayoutDialog);
+        }
+        if menu_item(ui, "New Layout Document (.rlayout)...", "", true) {
+            bridge.push_action(AppAction::NewRlayoutDialog);
+        }
+        let editing = state.editor.is_some();
+        if menu_item(ui, "Save Layout (.rlayout)", &cmd_shortcut("S"), editing) {
+            if state.editor.as_ref().is_some_and(|ed| ed.path().is_some()) {
+                state.edit_save();
+            } else {
+                bridge.push_action(AppAction::SaveRlayoutAsDialog);
+            }
+        }
+        if menu_item(ui, "Save Layout As...", &cmd_shortcut("Shift+S"), editing) {
+            bridge.push_action(AppAction::SaveRlayoutAsDialog);
         }
 
         ui.menu_button("Open Recent", |ui| {
@@ -234,6 +260,14 @@ fn draw_file_menu(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewport
             if menu_item(ui, "Zero-Copy Cache (.rlay)...", "", has_db) {
                 bridge.push_action(AppAction::SaveRlayDialog);
             }
+            if menu_item(
+                ui,
+                "Deterministic GDSII (.gds)...",
+                &cmd_shortcut("Shift+G"),
+                state.editor.is_some(),
+            ) {
+                bridge.push_action(AppAction::ExportGdsDialog);
+            }
         });
 
         ui.separator();
@@ -255,13 +289,47 @@ fn draw_file_menu(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewport
     });
 }
 
-fn draw_edit_menu(ui: &mut Ui, state: &mut WorkbenchState) {
+fn draw_edit_menu(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut ViewportBridge) {
     let has_sel = !state.selection.is_empty();
     let has_rulers = !state.rulers.is_empty() || state.active_ruler_start.is_some();
     let has_cross_probe = !state.cross_probe_highlights.is_empty();
 
+    let editing = state.editor.is_some();
+    let (can_undo, can_redo, has_edit_sel) =
+        state.editor.as_ref().map_or((false, false, false), |ed| {
+            (
+                ed.session().undo_depth() > 0,
+                ed.session().redo_depth() > 0,
+                !ed.selection().is_empty(),
+            )
+        });
     ui.menu_button("Edit", |ui| {
         ui.set_min_width(215.0);
+
+        if menu_item(ui, "Undo", &cmd_shortcut("Z"), can_undo) {
+            state.edit_undo();
+        }
+        if menu_item(ui, "Redo", &cmd_shortcut("Shift+Z"), can_redo) {
+            state.edit_redo();
+        }
+        if menu_item(ui, "Delete", "Del", has_edit_sel) {
+            state.edit_delete();
+        }
+        if menu_item(ui, "Mirror Vertically (about X)", "X", has_edit_sel) {
+            state.edit_mirror(rustlayout_edit::MirrorAxis::X);
+        }
+        if menu_item(ui, "Mirror Horizontally (about Y)", "Shift+X", has_edit_sel) {
+            state.edit_mirror(rustlayout_edit::MirrorAxis::Y);
+        }
+        if menu_item(ui, "Rotate 90\u{b0}", "O", has_edit_sel) {
+            state.edit_rotate(90);
+        }
+        if menu_item(ui, "Apply Op Batch\u{2026}", "", editing) {
+            bridge.push_action(AppAction::ApplyOpsDialog);
+        }
+        if editing {
+            ui.separator();
+        }
 
         if menu_item(ui, "Select Shapes Mode", "S", true) {
             state.tool = ActiveTool::Select;
@@ -285,6 +353,10 @@ fn draw_edit_menu(ui: &mut Ui, state: &mut WorkbenchState) {
         if menu_item(ui, "Clear Cross-Probe Highlights", "", has_cross_probe) {
             state.cross_probe_highlights.clear();
             state.status_message = "Cleared cross-probe highlights".to_owned();
+        }
+        if menu_item(ui, "Focus Schematic", "", has_sel && state.db.is_some()) {
+            // Publishes `rusteda.focus.v1` (origin `rustlayout`); the banner reports the outcome.
+            let _ = state.focus_schematic_from_selection();
         }
 
         ui.separator();
@@ -506,6 +578,25 @@ fn draw_tools_menu(ui: &mut Ui, state: &mut WorkbenchState) {
                 state.tool = tool;
                 state.active_ruler_start = None;
                 ui.close_kind(UiKind::Menu);
+            }
+        }
+        if state.editor.is_some() {
+            ui.separator();
+            for (tool, label, key) in [
+                (ActiveTool::DrawRect, "Draw Rectangle", "B"),
+                (ActiveTool::DrawPath, "Draw Path", "P"),
+                (ActiveTool::PlacePin, "Place Pin", "N"),
+                (ActiveTool::Move, "Move", "V"),
+                (ActiveTool::Stretch, "Stretch Edge", "T"),
+            ] {
+                let text = format!("{label}  ({key})");
+                if ui.radio(state.tool == tool, text).clicked() {
+                    state.tool = tool;
+                    state.active_ruler_start = None;
+                    state.edit_path_points.clear();
+                    state.edit_drag_start = None;
+                    ui.close_kind(UiKind::Menu);
+                }
             }
         }
 

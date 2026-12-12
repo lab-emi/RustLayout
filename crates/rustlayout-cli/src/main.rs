@@ -1,4 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 //! Unified `rustlayout` CLI binary.
+
+#![deny(unsafe_code)]
+
+mod edit_cmd;
+mod sdl_cmd;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
@@ -12,7 +20,10 @@ use rusteda_compute::device::{
     DEVICE_ENV_VAR, DeviceChoice, DeviceDecision, PrecisionClass, TaskKind, WorkloadProfile,
     select_device,
 };
-use rustlayout_app::{LaunchConfig, PexRunConfig, run_layout_pex, run_viewer};
+use rustlayout_app::{
+    FocusPayload, LaunchConfig, PexRunConfig, SpicePortPolicy, layout_hint_rect, pex_spice_subckt,
+    read_focus_payload, resolve_focus, run_layout_pex, run_viewer,
+};
 use rustlayout_core::{
     CameraState, LayerKey, LayoutError, LayoutOverlay, OverlayLimits, RectI64, ResourceLimits,
 };
@@ -20,7 +31,8 @@ use rustlayout_db::{
     BuildTimings, CellDb, ExactXorReport, LayoutDb, PickHit, QueryBudget, QueryConfig, QueryStats,
     XorConfig, XorError, XorLimits, exact_xor, pick_box, query_viewport,
 };
-use rustlayout_gds::{ParseTimings, parse_gds_file};
+use rustlayout_edit::{open_layout_db, open_parsed_layout};
+use rustlayout_gds::ParseTimings;
 use rustlayout_render::{
     GpuContext, LayoutRenderer, OverlayStats, RenderOptions, RenderStats,
     render_to_png_with_overlay_cpu, render_to_rgba_cpu, render_xor_diff_to_rgba_cpu,
@@ -100,7 +112,13 @@ Examples:
   rustlayout diff golden.gds tapeout.gds --fail-on-diff
   rustlayout diff golden.gds tapeout.gds --exact-dbu --out diff.png --device gpu
   rustlayout bench chip.gds --frames 120 --device gpu
-  rustlayout pex chip.gds --pdk ihp-sg13g2 --out-spef chip.spef"
+  rustlayout pex chip.gds --pdk ihp-sg13g2 --out-spef chip.spef
+  rustlayout pex amp.gds --out-spice amp.spice --require-ports
+  rustlayout focus amp.gds --message layout_focus.json --format json
+  rustlayout view amp.gds --watch-focus layout_focus.json
+  rustlayout new sar_cmp.rlayout --top sar_cmp --pdk ihp-sg13g2 --format json
+  rustlayout edit sar_cmp.rlayout --ops layout_ops.json --base-rev sha256:... --format json
+  rustlayout export-gds sar_cmp.rlayout --out sar_cmp.gds --format json"
 )]
 struct Cli {
     /// Compute accelerator (`auto` default, `cpu`, `gpu`, `metal`, `cuda`).
@@ -128,11 +146,60 @@ struct Cli {
     command: Command,
 }
 
+/// `rustlayout sdl` actions.
+#[derive(Debug, Subcommand)]
+enum SdlAction {
+    /// Sync a layout with its schematic / netlist: a non-destructive 3-way ECO against the
+    /// sync ledger (`<stem>.sdl.json`), or Generate All From Source on a layout without bound
+    /// devices. Plans by default (`--dry-run`); `--apply` writes the layout and ledger only when
+    /// the ECO introduces no silent open and no short (exit 1 otherwise).
+    Sync {
+        /// Target `.rlayout` document.
+        file: PathBuf,
+        /// Source `.rschem` (v1 / v2) or SPICE / CDL file(s) (repeatable).
+        #[arg(long, required = true)]
+        from: Vec<PathBuf>,
+        /// Source subcircuit (default: the layout cell when defined, else the last one).
+        #[arg(long)]
+        top: Option<String>,
+        /// Layout cell (default: the top cell).
+        #[arg(long)]
+        cell: Option<String>,
+        /// Locked `abstract.json` contract: outline + pin slots, green / amber pin markers.
+        #[arg(long)]
+        contract: Option<PathBuf>,
+        /// Sync ledger path (default: `<stem>.sdl.json` next to the layout).
+        #[arg(long)]
+        ledger: Option<PathBuf>,
+        /// Placement region `x0,y0,x1,y1` (DBU) for a first full generation.
+        #[arg(long, allow_hyphen_values = true)]
+        region: Option<String>,
+        /// Plan only (default).
+        #[arg(long, conflicts_with = "apply")]
+        dry_run: bool,
+        /// Write the layout and the ledger.
+        #[arg(long)]
+        apply: bool,
+        /// Optimistic lock: required current layout revision.
+        #[arg(long)]
+        base_rev: Option<String>,
+        /// Write the reviewable `rustlayout.edit.v1` batch here.
+        #[arg(long)]
+        out_ops: Option<PathBuf>,
+        /// Route every open net (new devices, detached route ends) with the grid router.
+        #[arg(long)]
+        route: bool,
+        /// Write contract pin markers as a `rustlayout.overlay.v1` overlay here.
+        #[arg(long)]
+        out_overlay: Option<PathBuf>,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Inspect GDSII/.rlay metadata, cell hierarchy, layer counts, bounding box, and timings.
     Info {
-        /// Path to the input `.gds` or `.rlay` file.
+        /// Path to the input `.gds`, `.rlay`, or editable `.rlayout` file.
         file: PathBuf,
         /// Optional top cell name override.
         #[arg(long)]
@@ -146,7 +213,7 @@ enum Command {
     },
     /// Spatial viewport or box query against a `.gds` or `.rlay` layout.
     Query {
-        /// Path to `.gds` or `.rlay`.
+        /// Path to `.gds`, `.rlay`, or `.rlayout`.
         file: PathBuf,
         /// Query bbox in DBU as `x0,y0,x1,y1` (defaults to top cell bbox).
         #[arg(long, allow_hyphen_values = true)]
@@ -180,7 +247,7 @@ enum Command {
     },
     /// Headless render of a `.gds` or `.rlay` layout to PNG (CPU Rayon or GPU wgpu).
     Render {
-        /// Path to `.gds` or `.rlay`.
+        /// Path to `.gds`, `.rlay`, or `.rlayout`.
         file: PathBuf,
         /// Output PNG path.
         #[arg(long)]
@@ -344,6 +411,14 @@ enum Command {
         /// Optional output SPICE netlist path.
         #[arg(long)]
         out_spice: Option<PathBuf>,
+        /// Refuse the `RustRCX` portless fallback for `--out-spice` (a layout without labeled
+        /// external ports otherwise exports every extracted net as a `.SUBCKT` port, with a
+        /// warning on stderr).
+        #[arg(long)]
+        require_ports: bool,
+        /// Exact `.SUBCKT` port order for `--out-spice` (comma-separated labeled ports; strict).
+        #[arg(long, value_delimiter = ',', value_name = "NET,...")]
+        ports: Option<Vec<String>>,
         /// Optional output IEEE 1481 SPEF path.
         #[arg(long)]
         out_spef: Option<PathBuf>,
@@ -354,9 +429,149 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Resolve a cross-probe focus file (`rusteda.focus.v1` or legacy `rustlayout.focus.v1`)
+    /// against a layout headlessly: matched cells / labels, exact DBU highlight boxes, and the
+    /// targets that are not in the layout.
+    Focus {
+        /// Path to the input `.gds`, `.gds.gz`, `.oas`, or `.rlay` layout.
+        file: PathBuf,
+        /// Focus message JSON file.
+        #[arg(long)]
+        message: PathBuf,
+        /// Optional top cell name override.
+        #[arg(long)]
+        top: Option<String>,
+        /// Exit with status 1 when any semantic target is not found.
+        #[arg(long)]
+        fail_on_missing: bool,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a new empty editable `.rlayout` document (`rustlayout.design.v1`).
+    New {
+        /// Output `.rlayout` path.
+        file: PathBuf,
+        /// Top cell name.
+        #[arg(long)]
+        top: String,
+        /// Optional PDK identifier recorded in the document.
+        #[arg(long)]
+        pdk: Option<String>,
+        /// Database units per micrometer.
+        #[arg(long, default_value_t = rustlayout_edit::DEFAULT_DBU_PER_UM)]
+        dbu_per_um: u32,
+        /// Overwrite an existing file.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Apply a `rustlayout.edit.v1` op batch atomically (all-or-nothing) to a `.rlayout`.
+    /// Exits 2 and leaves the file byte-identical on a stale `base_rev` or any failing op.
+    Edit {
+        /// Target `.rlayout` document.
+        file: PathBuf,
+        /// `rustlayout.edit.v1` batch JSON (or a bare op array); `-` reads stdin.
+        #[arg(long)]
+        ops: PathBuf,
+        /// Optimistic lock: required current document revision (`sha256:<hex>`).
+        #[arg(long)]
+        base_rev: Option<String>,
+        /// Validate and report without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Schematic-driven layout: `sdl sync` (Generate All From Source / non-destructive ECO).
+    Sdl {
+        #[command(subcommand)]
+        action: SdlAction,
+    },
+    /// Run signoff checks on a `.rlayout` through the real RustDRC / RustLVS / RustRCX binaries
+    /// (subprocesses). Exit 0 pass, 1 fail, 2 error.
+    Check {
+        /// Source `.rlayout` document.
+        file: PathBuf,
+        /// PDK override (default: the document PDK).
+        #[arg(long)]
+        pdk: Option<String>,
+        /// Run DRC (main suite).
+        #[arg(long)]
+        drc: bool,
+        /// Run LVS against `--schematic` (layout-bound flat netlist).
+        #[arg(long)]
+        lvs: bool,
+        /// Schematic `.rschem` or SPICE / CDL file(s) for LVS (repeatable).
+        #[arg(long)]
+        schematic: Vec<PathBuf>,
+        /// Schematic subcircuit (default: the layout top cell when defined).
+        #[arg(long)]
+        schematic_top: Option<String>,
+        /// Run parasitic extraction.
+        #[arg(long)]
+        pex: bool,
+        /// Strict PEX port list (comma-separated; default: the top-cell pin names).
+        #[arg(long, value_delimiter = ',')]
+        expected_ports: Option<Vec<String>>,
+        /// Extracted SPICE output path.
+        #[arg(long)]
+        out_spice: Option<PathBuf>,
+        /// SPEF output path.
+        #[arg(long)]
+        out_spef: Option<PathBuf>,
+        /// Artifact directory (default: `<stem>.check/` next to the layout).
+        #[arg(long)]
+        work_dir: Option<PathBuf>,
+    },
+    /// Export the Tier 2 macro abstract against a locked `rusteda.macro-abstract.v1` contract:
+    /// `conforming` (interface_rev unchanged, exit 0) or `deviation` with a diff (exit 1).
+    AbstractExport {
+        /// Source `.rlayout` document.
+        file: PathBuf,
+        /// Locked contract `abstract.json`.
+        #[arg(long)]
+        contract: PathBuf,
+        /// Write the CLASS BLOCK LEF here.
+        #[arg(long)]
+        out_lef: Option<PathBuf>,
+        /// Write the GDSII here.
+        #[arg(long)]
+        out_gds: Option<PathBuf>,
+        /// Write the updated `abstract.json` here.
+        #[arg(long)]
+        out_abstract: Option<PathBuf>,
+    },
+    /// Case B back-annotation: layout finger splits / dummies -> reviewable `rustschem.edit.v2`
+    /// (and `rustschem.edit.v1`) batches. Nothing is written to the sheet.
+    Backannotate {
+        /// Source `.rlayout` document.
+        file: PathBuf,
+        /// Target `.rschem` sheet.
+        #[arg(long)]
+        to_schem: PathBuf,
+        /// Layout cell (default: the top cell).
+        #[arg(long)]
+        cell: Option<String>,
+        /// Sheet revision to lock the batches to.
+        #[arg(long)]
+        base_rev: Option<String>,
+        /// Write the `rustschem.edit.v2` batch here.
+        #[arg(long)]
+        out_ops: Option<PathBuf>,
+        /// Write the `rustschem.edit.v1` batch here.
+        #[arg(long)]
+        out_ops_v1: Option<PathBuf>,
+    },
+    /// Export a `.rlayout` document to a byte-deterministic GDSII stream.
+    ExportGds {
+        /// Source `.rlayout` document.
+        file: PathBuf,
+        /// Output `.gds` path (written atomically).
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Launch the interactive GPU-accelerated Signal Forge v2 desktop layout workbench.
     View {
-        /// Optional primary `.gds`, `.gds.gz`, `.oas`, or `.rlay` file to open immediately.
+        /// Optional primary `.gds`, `.gds.gz`, `.oas`, `.rlay`, or editable `.rlayout` file to open
+        /// immediately (`.rlayout` opens with the interactive editing tools enabled).
         file: Option<PathBuf>,
         /// Apply a `rustlayout.overlay.v1` JSON file (repeatable).
         #[arg(long, value_name = "PATH")]
@@ -373,7 +588,10 @@ enum Command {
         /// Optional secondary layout for real-time GPU Visual XOR Diff (`A \ B` Copper, `B \ A` Mint).
         #[arg(long)]
         diff: Option<PathBuf>,
-        /// Optional JSON focus file to watch for RustEDA / RustROAD / RustSTA cross-probing.
+        /// Cross-probe focus file shared with RustSchem / RustROAD / RustSTA: accepts semantic
+        /// `rusteda.focus.v1` messages (instance / net targets resolved against the layout; a
+        /// `hint` is used as DBU only for `layout:<top>`) and legacy `rustlayout.focus.v1` DBU
+        /// payloads. `Focus Schematic` publishes the selection to the same file (own echo ignored).
         #[arg(long)]
         watch_focus: Option<PathBuf>,
         /// Hard GPU VRAM chunk pool ceiling in MiB.
@@ -904,6 +1122,60 @@ fn main() -> ExitCode {
     }
 }
 
+/// Headless `rustlayout focus` report.
+#[derive(Debug, Serialize)]
+struct FocusReport {
+    /// `rusteda.focus.v1` or `rustlayout.focus.v1` (legacy).
+    schema: String,
+    origin: Option<String>,
+    seq: Option<u64>,
+    top_cell: String,
+    found: Vec<String>,
+    missing: Vec<String>,
+    highlights: Vec<rustlayout_app::CrossProbeHighlight>,
+    /// Viewport the workbench frames (resolved targets, else a `layout:<top>` hint).
+    bbox_dbu: Option<[i64; 4]>,
+    /// Whether `hint.bbox_units` was used as DBU (only for `layout:<top>` hints).
+    layout_hint_applied: bool,
+}
+
+fn focus_report(
+    db: &LayoutDb,
+    top_cell: rustlayout_gds::CellId,
+    top_name: &str,
+    payload: FocusPayload,
+) -> FocusReport {
+    match payload {
+        FocusPayload::Semantic(msg) => {
+            let res = resolve_focus(db, top_cell, &msg);
+            let hint = layout_hint_rect(&msg, top_name);
+            let frame = res.bbox.or(hint);
+            FocusReport {
+                schema: msg.schema.clone(),
+                origin: Some(msg.origin.clone()),
+                seq: Some(msg.seq),
+                top_cell: top_name.to_owned(),
+                layout_hint_applied: res.bbox.is_none() && hint.is_some(),
+                found: res.found,
+                missing: res.missing,
+                highlights: res.highlights,
+                bbox_dbu: frame.map(|r| [r.min_x, r.min_y, r.max_x, r.max_y]),
+            }
+        }
+        FocusPayload::Legacy(focus) => FocusReport {
+            schema: rustlayout_app::focus::LEGACY_FOCUS_SCHEMA.to_owned(),
+            origin: None,
+            seq: None,
+            top_cell: top_name.to_owned(),
+            found: focus.message.into_iter().collect(),
+            missing: Vec::new(),
+            highlights: focus.highlights,
+            bbox_dbu: focus.bbox_dbu,
+            layout_hint_applied: false,
+        },
+    }
+}
+
 fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if cli.threads > 0 {
         let _ = rayon::ThreadPoolBuilder::new()
@@ -928,7 +1200,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             } else {
                 ResourceLimits::standard()
             };
-            let layout = parse_gds_file(&file, &limits)?;
+            let layout = open_parsed_layout(&file, &limits)?;
 
             let selected_top = if let Some(ref name) = top {
                 let id = layout
@@ -1041,7 +1313,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             max_hits,
             json,
         } => {
-            let db = LayoutDb::open(&file, &ResourceLimits::standard())?;
+            let db = open_layout_db(&file, &ResourceLimits::standard())?;
             let top_cell = if let Some(ref name) = top {
                 let id = db
                     .cell_id(name)
@@ -1134,7 +1406,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::Cache { action } => match action {
             CacheAction::Build { input, out, json } => {
-                let db = LayoutDb::open(&input, &ResourceLimits::standard())?;
+                let db = open_layout_db(&input, &ResourceLimits::standard())?;
                 let t_w = Instant::now();
                 let cache_bytes = db.save_rlay(&out)?;
                 let write_ms = t_w.elapsed().as_secs_f64() * 1000.0;
@@ -1243,7 +1515,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         } => {
             let t_all = Instant::now();
             let overlays = LayoutOverlay::load_files(&overlay, &OverlayLimits::default())?;
-            let db = LayoutDb::open(&file, &ResourceLimits::standard())?;
+            let db = open_layout_db(&file, &ResourceLimits::standard())?;
             let top_cell = if let Some(ref name) = top {
                 let id = db
                     .cell_id(name)
@@ -1393,8 +1665,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             height,
             json,
         } => {
-            let db_a = LayoutDb::open(&a, &ResourceLimits::standard())?;
-            let db_b = LayoutDb::open(&b, &ResourceLimits::standard())?;
+            let db_a = open_layout_db(&a, &ResourceLimits::standard())?;
+            let db_b = open_layout_db(&b, &ResourceLimits::standard())?;
             let top_a = select_diff_top(&db_a, top_a.as_deref())?;
             let top_b = select_diff_top(&db_b, top_b.as_deref())?;
             let config = XorConfig {
@@ -1477,9 +1749,9 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             lod_px,
             json,
         } => {
-            let db = LayoutDb::open(&file, &ResourceLimits::standard())?;
+            let db = open_layout_db(&file, &ResourceLimits::standard())?;
             let diff_db = match diff.as_deref() {
-                Some(p) => Some(LayoutDb::open(p, &ResourceLimits::standard())?),
+                Some(p) => Some(open_layout_db(p, &ResourceLimits::standard())?),
                 None => None,
             };
             let top = db
@@ -1853,6 +2125,8 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             bbox,
             substrate,
             out_spice,
+            require_ports,
+            ports,
             out_spef,
             out_overlay,
             json,
@@ -1878,7 +2152,7 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
             };
             let region_dbu = bbox.as_deref().map(parse_bbox_str).transpose()?;
-            let db = LayoutDb::open(&file, &ResourceLimits::standard())?;
+            let db = open_layout_db(&file, &ResourceLimits::standard())?;
             let top_cell = if let Some(ref name) = top {
                 *db.cell_by_name
                     .get(name)
@@ -1901,9 +2175,18 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             };
             let out = run_layout_pex(&db, top_cell, &cfg)?;
             if let Some(ref p) = out_spice {
-                let subckt = out.extraction.to_spice_subckt(&substrate);
+                let policy = if require_ports {
+                    SpicePortPolicy::RequireLabeledPorts
+                } else {
+                    SpicePortPolicy::AllowPortlessFallback
+                };
+                let netlist =
+                    pex_spice_subckt(&out.extraction, &substrate, policy, ports.as_deref())?;
+                if let Some(ref warning) = netlist.portless_fallback_warning {
+                    eprintln!("warning: {warning}");
+                }
                 let mut f = File::create(p)?;
-                write_spice_subckt(&subckt, &mut f)?;
+                write_spice_subckt(&netlist.subckt, &mut f)?;
             }
             if let Some(ref p) = out_spef {
                 let mut f = File::create(p)?;
@@ -1938,6 +2221,205 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     );
                 }
             }
+        }
+        Command::Focus {
+            file,
+            message,
+            top,
+            fail_on_missing,
+            json,
+        } => {
+            let db = open_layout_db(&file, &ResourceLimits::standard())?;
+            let top_cell = if let Some(ref name) = top {
+                *db.cell_by_name
+                    .get(name)
+                    .ok_or_else(|| format!("cell '{name}' not found in {}", file.display()))?
+            } else {
+                db.primary_top_cell()
+                    .map(|c| c.id)
+                    .ok_or_else(|| format!("no cells found in {}", file.display()))?
+            };
+            let top_name = db.cells[top_cell.index()].name.clone();
+            let payload = read_focus_payload(&message)?;
+            let report = focus_report(&db, top_cell, &top_name, payload);
+            if json || global_json {
+                let text = serde_json::to_string_pretty(&report)?;
+                #[expect(clippy::print_stdout, reason = "CLI stdout JSON output")]
+                {
+                    println!("{text}");
+                }
+            } else if !quiet {
+                #[expect(clippy::print_stdout, reason = "CLI human summary output")]
+                {
+                    println!(
+                        "focus {} {} #{} on {top_name}: found [{}] missing [{}] highlights={}{}",
+                        report.schema,
+                        report.origin.as_deref().unwrap_or("-"),
+                        report.seq.unwrap_or(0),
+                        report.found.join("; "),
+                        report.missing.join(", "),
+                        report.highlights.len(),
+                        report
+                            .bbox_dbu
+                            .map(|b| format!(" bbox_dbu={b:?}"))
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+            if fail_on_missing && !report.missing.is_empty() {
+                return Ok(ExitCode::from(1));
+            }
+        }
+        Command::New {
+            file,
+            top,
+            pdk,
+            dbu_per_um,
+            force,
+        } => {
+            let out = edit_cmd::Output {
+                json: global_json,
+                quiet,
+            };
+            return Ok(edit_cmd::run_new(out, &file, &top, pdk, dbu_per_um, force));
+        }
+        Command::Edit {
+            file,
+            ops,
+            base_rev,
+            dry_run,
+        } => {
+            let out = edit_cmd::Output {
+                json: global_json,
+                quiet,
+            };
+            return Ok(edit_cmd::run_edit(
+                out,
+                &file,
+                &ops,
+                base_rev.as_deref(),
+                dry_run,
+            ));
+        }
+        Command::Sdl {
+            action:
+                SdlAction::Sync {
+                    file,
+                    from,
+                    top,
+                    cell,
+                    contract,
+                    ledger,
+                    region,
+                    dry_run: _,
+                    apply,
+                    base_rev,
+                    out_ops,
+                    route,
+                    out_overlay,
+                },
+        } => {
+            let out = edit_cmd::Output {
+                json: global_json,
+                quiet,
+            };
+            let region = region.as_deref().map(sdl_cmd::region_arg).transpose()?;
+            let args = sdl_cmd::SyncArgs {
+                file,
+                from,
+                top,
+                cell,
+                contract,
+                ledger,
+                region,
+                apply,
+                base_rev,
+                out_ops,
+                route,
+                out_overlay,
+            };
+            return Ok(sdl_cmd::run_sync(out, &args));
+        }
+        Command::Check {
+            file,
+            pdk,
+            drc,
+            lvs,
+            schematic,
+            schematic_top,
+            pex,
+            expected_ports,
+            out_spice,
+            out_spef,
+            work_dir,
+        } => {
+            let out = edit_cmd::Output {
+                json: global_json,
+                quiet,
+            };
+            let args = sdl_cmd::CheckArgs {
+                file,
+                pdk,
+                drc,
+                lvs,
+                schematic,
+                schematic_top,
+                pex,
+                expected_ports,
+                out_spice,
+                out_spef,
+                work_dir,
+            };
+            return Ok(sdl_cmd::run_check(out, &args));
+        }
+        Command::AbstractExport {
+            file,
+            contract,
+            out_lef,
+            out_gds,
+            out_abstract,
+        } => {
+            let out = edit_cmd::Output {
+                json: global_json,
+                quiet,
+            };
+            let args = sdl_cmd::ExportArgs {
+                file,
+                contract,
+                out_lef,
+                out_gds,
+                out_abstract,
+            };
+            return Ok(sdl_cmd::run_abstract_export(out, &args));
+        }
+        Command::Backannotate {
+            file,
+            to_schem,
+            cell,
+            base_rev,
+            out_ops,
+            out_ops_v1,
+        } => {
+            let out = edit_cmd::Output {
+                json: global_json,
+                quiet,
+            };
+            let args = sdl_cmd::BackArgs {
+                file,
+                to_schem,
+                cell,
+                base_rev,
+                out_ops,
+                out_ops_v1,
+            };
+            return Ok(sdl_cmd::run_backannotate(out, &args));
+        }
+        Command::ExportGds { file, out: gds } => {
+            let out = edit_cmd::Output {
+                json: global_json,
+                quiet,
+            };
+            return Ok(edit_cmd::run_export_gds(out, &file, &gds));
         }
         Command::View {
             file,

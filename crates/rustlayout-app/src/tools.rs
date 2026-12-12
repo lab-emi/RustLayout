@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 //! Interactive CAD tools: magnetic-snapping rulers, bookmarks, view history, XOR diff jump-list,
 //! and RustEDA cross-probing focus payloads.
 
@@ -20,6 +23,27 @@ pub enum ActiveTool {
     Ruler,
     /// Drag-to-zoom box mode (`Z` or `Shift+Drag`).
     ZoomBox,
+    /// `.rlayout` editing: rubber-band rectangle on the active layer (`B`).
+    DrawRect,
+    /// `.rlayout` editing: click vertices, double-click / `Enter` to finish a path (`P`).
+    DrawPath,
+    /// `.rlayout` editing: rubber-band pin rectangle + label (`N`).
+    PlacePin,
+    /// `.rlayout` editing: click to select, drag to move the selection (`V`).
+    Move,
+    /// `.rlayout` editing: drag the nearest edge of a rectangle / pin / polygon (`T`).
+    Stretch,
+}
+
+impl ActiveTool {
+    /// Whether this is a `.rlayout` editing tool (requires an open editable document).
+    #[must_use]
+    pub const fn is_edit_tool(self) -> bool {
+        matches!(
+            self,
+            Self::DrawRect | Self::DrawPath | Self::PlacePin | Self::Move | Self::Stretch
+        )
+    }
 }
 
 /// Kind of geometric anchor snapped to by the magnetic ruler.

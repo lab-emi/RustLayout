@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 //! Core workbench application state (fully decoupled from OS windowing so it can be unit- and
 //! stress-tested headlessly at 100k+ cells / 200+ layers).
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,6 +15,11 @@ use rustlayout_gds::CellId;
 use rustlayout_render::{RenderOptions, RenderStats};
 use rustlayout_style::{LayerStyleTable, PdkPreset, Rgba8};
 
+use crate::edit::LayoutEditor;
+use crate::focus::{
+    FOCUS_ORIGIN_RUSTLAYOUT, FocusMessage, FocusPayload, FocusResolution, FocusSession,
+    FocusVerdict, layout_focus_message, layout_hint_rect, resolve_focus, write_focus_message,
+};
 use crate::hierarchy::HierarchyModel;
 use crate::loader::{BackgroundLoader, FocusWatcher, LoadEvent, LoadTarget};
 use crate::pex::{PexRunConfig, PexRunOutput, run_layout_pex};
@@ -18,6 +27,9 @@ use crate::tools::{
     ActiveTool, Bookmark, CrossProbeFocus, CrossProbeHighlight, DiffTile, Ruler, SnapPoint,
     ViewHistory, compute_diff_tiles, snap_point_in_db,
 };
+
+/// Highlight color of a hint-only cross-probe box (e.g. a DRC marker without a semantic match).
+const HINT_HIGHLIGHT_COLOR: &str = "#F9A825";
 
 /// Startup launch configuration for `rustlayout view`.
 #[derive(Debug, Clone)]
@@ -34,7 +46,9 @@ pub struct LaunchConfig {
     pub top_cell: Option<String>,
     /// Optional secondary reference layout for real-time GPU Visual XOR Diff (`--diff`).
     pub diff_file: Option<PathBuf>,
-    /// Optional JSON focus file to watch for RustEDA/RustROAD/RustSTA cross-probing.
+    /// Optional focus file to watch for cross-probing: semantic `rusteda.focus.v1` messages
+    /// (`RustSchem`, `RustROAD`, `RustSTA`) or legacy `rustlayout.focus.v1` DBU payloads. It is
+    /// also the bus that `Focus Schematic` publishes to.
     pub watch_focus: Option<PathBuf>,
     /// Hard VRAM budget ceiling in MiB (`1024` default).
     pub max_vram_mib: u64,
@@ -216,6 +230,52 @@ pub struct WorkbenchState {
     pub loader: BackgroundLoader,
     /// Optional cross-probe JSON focus file watcher.
     pub focus_watcher: Option<FocusWatcher>,
+    /// Semantic cross-probe endpoint (`origin = "rustlayout"`): Lamport `seq` for outgoing
+    /// messages, echo / replay suppression for incoming ones.
+    pub focus_session: FocusSession,
+    /// Accepted semantic focus that arrived before a layout was loaded (applied on load).
+    pub pending_focus: Option<FocusMessage>,
+    /// Interactive `.rlayout` editor (present when an editable document is open).
+    pub editor: Option<LayoutEditor>,
+    /// Amber ECO banner: the schematic changed since the last `sdl sync`, or the layout has
+    /// changes to back-annotate (`None`: in sync or no sync ledger).
+    pub eco_banner: Option<String>,
+    /// In-progress `DrawPath` vertices (world DBU).
+    pub edit_path_points: Vec<PointI64>,
+    /// Press origin of an in-progress `Move` / `Stretch` drag (world DBU).
+    pub edit_drag_start: Option<PointI64>,
+}
+
+/// Default bus for `Focus Schematic` when no focus file is watched: `$RUSTLAYOUT_SCHEM_FOCUS`,
+/// else the `RustSchem` default `<temp dir>/rustschem-cross-probe/layout_focus.json`.
+#[must_use]
+pub fn default_schematic_focus_path() -> PathBuf {
+    std::env::var_os("RUSTLAYOUT_SCHEM_FOCUS")
+        .filter(|v| !v.is_empty())
+        .map_or_else(
+            || {
+                std::env::temp_dir()
+                    .join("rustschem-cross-probe")
+                    .join("layout_focus.json")
+            },
+            PathBuf::from,
+        )
+}
+
+/// What [`WorkbenchState::apply_semantic_focus`] did with an incoming message.
+#[derive(Debug, Clone)]
+pub enum SemanticFocusOutcome {
+    /// Dropped: our own echo or a stale replay.
+    Ignored(FocusVerdict),
+    /// Accepted while no layout is open; applied when one loads.
+    Pending,
+    /// Resolved against the open layout.
+    Applied {
+        /// Per-target resolution (highlights in exact DBU, found / missing).
+        resolution: FocusResolution,
+        /// Whether a `layout:<top>` hint bbox was honored.
+        used_layout_hint: bool,
+    },
 }
 
 impl std::fmt::Debug for WorkbenchState {
@@ -225,6 +285,7 @@ impl std::fmt::Debug for WorkbenchState {
             .field("top_cell", &self.top_cell)
             .field("tool", &self.tool)
             .field("is_loading", &self.is_loading)
+            .field("editing", &self.editor.is_some())
             .finish()
     }
 }
@@ -321,6 +382,12 @@ impl WorkbenchState {
             needs_renderer_reset: false,
             loader,
             focus_watcher,
+            focus_session: FocusSession::new(FOCUS_ORIGIN_RUSTLAYOUT),
+            pending_focus: None,
+            editor: None,
+            eco_banner: None,
+            edit_path_points: Vec::new(),
+            edit_drag_start: None,
         };
 
         if let Some(ref p) = cfg.file {
@@ -340,6 +407,12 @@ impl WorkbenchState {
             .is_some_and(|e| e.eq_ignore_ascii_case("lyp"))
         {
             self.load_lyp(&path);
+            return;
+        }
+        if target == LoadTarget::Primary && rustlayout_edit::is_rlayout_path(&path) {
+            // Editable analog-scale documents compile in milliseconds: open synchronously so
+            // the editor and the GPU database are attached atomically.
+            self.open_rlayout(&path);
             return;
         }
         self.is_loading = true;
@@ -414,6 +487,10 @@ impl WorkbenchState {
                     self.is_loading = false;
                     match target {
                         LoadTarget::Primary => {
+                            self.editor = None;
+                            self.eco_banner = None;
+                            self.edit_path_points.clear();
+                            self.edit_drag_start = None;
                             self.attach_primary_db(db, path, elapsed_ms);
                         }
                         LoadTarget::Diff => {
@@ -447,11 +524,22 @@ impl WorkbenchState {
             }
         }
 
-        if let Some(ref mut watcher) = self.focus_watcher {
-            if let Some(focus) = watcher.poll() {
+        let payload = self
+            .focus_watcher
+            .as_mut()
+            .and_then(FocusWatcher::poll_payload);
+        match payload {
+            Some(FocusPayload::Legacy(focus)) => {
                 self.apply_cross_probe_focus(focus);
                 changed = true;
             }
+            Some(FocusPayload::Semantic(msg)) => {
+                changed |= !matches!(
+                    self.apply_semantic_focus(msg),
+                    SemanticFocusOutcome::Ignored(_)
+                );
+            }
+            None => {}
         }
         changed
     }
@@ -505,6 +593,11 @@ impl WorkbenchState {
         if let Some(error) = overlay_error {
             self.status_message.push_str(&format!(" | {error}"));
         }
+        if let Some(msg) = self.pending_focus.take() {
+            let loaded = std::mem::take(&mut self.status_message);
+            self.show_semantic_focus(&msg);
+            self.status_message = format!("{loaded} | {}", self.status_message);
+        }
     }
 
     /// Attaches a loaded secondary [`LayoutDb`] for real-time GPU Visual XOR Diff.
@@ -539,6 +632,10 @@ impl WorkbenchState {
     /// Unloads the active primary layout and resets selection/hierarchy cleanly.
     pub fn close_primary_layout(&mut self) {
         self.db = None;
+        self.editor = None;
+        self.eco_banner = None;
+        self.edit_path_points.clear();
+        self.edit_drag_start = None;
         self.overlays.clear();
         self.primary_path = None;
         self.top_cell = None;
@@ -778,9 +875,14 @@ impl WorkbenchState {
             .as_deref()
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str());
+        let dirty = if self.editor.as_ref().is_some_and(LayoutEditor::is_dirty) {
+            "*"
+        } else {
+            ""
+        };
         match (primary, diff, self.diff_enabled) {
-            (Some(a), Some(b), true) => format!("{a} vs {b} [XOR Diff] - RustLayout"),
-            (Some(a), _, _) => format!("{a} - RustLayout"),
+            (Some(a), Some(b), true) => format!("{a}{dirty} vs {b} [XOR Diff] - RustLayout"),
+            (Some(a), _, _) => format!("{a}{dirty} - RustLayout"),
             (None, _, _) => "RustLayout - High-Performance IC Layout Viewer".to_owned(),
         }
     }
@@ -803,6 +905,142 @@ impl WorkbenchState {
             self.status_message = msg;
         }
         self.viewport_dirty = true;
+    }
+
+    /// Applies an incoming semantic `rusteda.focus.v1` message.
+    ///
+    /// Our own echo (`origin == "rustlayout"`) and replays (`seq <=` the last applied from that
+    /// origin) are dropped silently. Otherwise targets are resolved against the open layout
+    /// (cell names, instance cell names, text labels), highlighted, and framed with their exact
+    /// DBU bbox. `hint.bbox_units` is used as DBU only when `hint.space` is `layout:<open top>`;
+    /// schematic-space hints never move the layout camera. Nothing resolved keeps the current
+    /// view and highlights and reports what was not found.
+    pub fn apply_semantic_focus(&mut self, msg: FocusMessage) -> SemanticFocusOutcome {
+        match self.focus_session.observe(&msg) {
+            FocusVerdict::Accept => {}
+            other => return SemanticFocusOutcome::Ignored(other),
+        }
+        if self.db.is_none() || self.top_cell.is_none() {
+            self.status_message = format!(
+                "\u{2190} {} #{}: {} (queued until a layout is open)",
+                msg.origin,
+                msg.seq,
+                msg.describe_targets()
+            );
+            self.pending_focus = Some(msg);
+            return SemanticFocusOutcome::Pending;
+        }
+        self.show_semantic_focus(&msg)
+    }
+
+    /// Resolves an accepted semantic message against the open layout and shows it.
+    fn show_semantic_focus(&mut self, msg: &FocusMessage) -> SemanticFocusOutcome {
+        let (Some(db), Some(top)) = (self.db.as_ref().map(Arc::clone), self.top_cell) else {
+            return SemanticFocusOutcome::Pending;
+        };
+        let top_name = db
+            .cells
+            .get(top.index())
+            .map_or_else(String::new, |c| c.name.clone());
+        let resolution = resolve_focus(&db, top, msg);
+        let hint_rect = layout_hint_rect(msg, &top_name);
+
+        for spec in &msg.layers {
+            if let Ok(lk) = spec.trim().parse::<LayerKey>() {
+                if let Some(style) = self.styles.get_mut(lk) {
+                    style.visible = true;
+                }
+            }
+        }
+
+        let header = format!("\u{2190} {} #{}", msg.origin, msg.seq);
+        let resolution_bbox_absent = resolution.bbox.is_none();
+        let frame = resolution.bbox.or(hint_rect);
+        if let Some(rect) = frame {
+            let mut highlights = resolution.highlights.clone();
+            if highlights.is_empty() {
+                highlights.push(CrossProbeHighlight {
+                    bbox_dbu: [rect.min_x, rect.min_y, rect.max_x, rect.max_y],
+                    label: msg.describe_targets(),
+                    color: Some(HINT_HIGHLIGHT_COLOR.to_owned()),
+                });
+            }
+            self.cross_probe_highlights = highlights;
+            self.zoom_to_rect(rect, 0.25);
+        }
+        let mut banner = header;
+        if resolution.found.is_empty() {
+            if hint_rect.is_some() {
+                let _ = write!(banner, ": {} (layout hint)", msg.describe_targets());
+            } else {
+                let _ = write!(
+                    banner,
+                    ": {} not found in layout `{top_name}`",
+                    msg.describe_targets()
+                );
+            }
+        } else {
+            let _ = write!(banner, ": {}", resolution.found.join("; "));
+            if !resolution.missing.is_empty() {
+                let _ = write!(banner, " (not found: {})", resolution.missing.join(", "));
+            }
+        }
+        self.status_message = banner;
+        self.viewport_dirty = true;
+        SemanticFocusOutcome::Applied {
+            resolution,
+            used_layout_hint: resolution_bbox_absent && hint_rect.is_some(),
+        }
+    }
+
+    /// Bus that `Focus Schematic` publishes to: the watched focus file (a shared bidirectional
+    /// bus whose echo is ignored), else [`default_schematic_focus_path`].
+    #[must_use]
+    pub fn schematic_focus_path(&self) -> PathBuf {
+        self.focus_watcher
+            .as_ref()
+            .map_or_else(default_schematic_focus_path, |w| w.path().to_path_buf())
+    }
+
+    /// Publishes the current selection as a semantic `rusteda.focus.v1` message for `RustSchem`
+    /// (`origin = "rustlayout"`, next Lamport `seq`, `hint.space = "layout:<top cell>"`).
+    ///
+    /// Labeled shapes / text become `net` targets and shapes inside child placements become
+    /// `instance` targets (`/CHILD/LEAF`); layout DBU only ever travels in the `layout:` hint.
+    ///
+    /// # Errors
+    /// Returns (and shows) a message when nothing is selected, the selection names no net or
+    /// instance, or the bus cannot be written.
+    pub fn focus_schematic_from_selection(&mut self) -> Result<FocusMessage, String> {
+        let result = self.publish_schematic_focus();
+        match &result {
+            Ok(msg) => {
+                self.status_message = format!(
+                    "\u{2192} schematic #{}: {}",
+                    msg.seq,
+                    msg.describe_targets()
+                );
+            }
+            Err(err) => self.status_message = format!("Focus Schematic: {err}"),
+        }
+        result
+    }
+
+    fn publish_schematic_focus(&mut self) -> Result<FocusMessage, String> {
+        let (Some(db), Some(top)) = (self.db.as_ref(), self.top_cell) else {
+            return Err("no layout loaded".to_owned());
+        };
+        if self.selection.is_empty() {
+            return Err("select a labeled shape, a text label, or a placed instance first".into());
+        }
+        let mut msg = layout_focus_message(db, top, &self.selection);
+        if msg.targets.is_empty() {
+            return Err("the selection carries no net label and no child instance".to_owned());
+        }
+        let bus = self.schematic_focus_path();
+        self.focus_session.stamp(&mut msg, Some(&bus));
+        write_focus_message(&bus, &msg)?;
+        Ok(msg)
     }
 
     /// Fits camera to the active top cell's bounding box (`F` / `F2`).

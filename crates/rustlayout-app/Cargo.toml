@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 [package]
 name = "rustlayout-app"
 version.workspace = true
@@ -14,6 +17,8 @@ workspace = true
 rustlayout-core.workspace = true
 rustlayout-gds.workspace = true
 rustlayout-db.workspace = true
+rustlayout-edit.workspace = true
+rustlayout-sdl.workspace = true
 rustlayout-style.workspace = true
 rustlayout-render.workspace = true
 rustrcx-core.workspace = true

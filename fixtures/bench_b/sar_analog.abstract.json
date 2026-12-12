@@ -1,0 +1,389 @@
+{
+  "schema": "rusteda.macro-abstract.v1",
+  "master": "sar_analog",
+  "pdk": "ihp-sg13g2",
+  "dbu_per_um": 1000,
+  "source": {
+    "schem": "sar_analog_macro.cdl",
+    "elec_rev": "sha256:46df14bf0d9f635d4a540ccc016accf4da67a5dd79a96a51791963e1228c569b",
+    "layout": null,
+    "layout_rev": null
+  },
+  "interface": {
+    "size_dbu": [
+      60000,
+      40000
+    ],
+    "orientations": [
+      "N",
+      "FS"
+    ],
+    "halo_dbu": [
+      5000,
+      5000,
+      5000,
+      5000
+    ],
+    "pins": [
+      {
+        "name": "dac_code[7]",
+        "direction": "INPUT",
+        "use": "SIGNAL",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            58800,
+            25500,
+            60000,
+            26100
+          ]
+        ],
+        "edge": "E",
+        "locked": true,
+        "net_class": "digital_signal"
+      },
+      {
+        "name": "dac_code[6]",
+        "direction": "INPUT",
+        "use": "SIGNAL",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            58800,
+            22500,
+            60000,
+            23100
+          ]
+        ],
+        "edge": "E",
+        "locked": true,
+        "net_class": "digital_signal"
+      },
+      {
+        "name": "dac_code[5]",
+        "direction": "INPUT",
+        "use": "SIGNAL",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            58800,
+            19500,
+            60000,
+            20100
+          ]
+        ],
+        "edge": "E",
+        "locked": true,
+        "net_class": "digital_signal"
+      },
+      {
+        "name": "dac_code[4]",
+        "direction": "INPUT",
+        "use": "SIGNAL",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            58800,
+            16500,
+            60000,
+            17100
+          ]
+        ],
+        "edge": "E",
+        "locked": true,
+        "net_class": "digital_signal"
+      },
+      {
+        "name": "dac_code[3]",
+        "direction": "INPUT",
+        "use": "SIGNAL",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            58800,
+            13500,
+            60000,
+            14100
+          ]
+        ],
+        "edge": "E",
+        "locked": true,
+        "net_class": "digital_signal"
+      },
+      {
+        "name": "dac_code[2]",
+        "direction": "INPUT",
+        "use": "SIGNAL",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            58800,
+            10500,
+            60000,
+            11100
+          ]
+        ],
+        "edge": "E",
+        "locked": true,
+        "net_class": "digital_signal"
+      },
+      {
+        "name": "dac_code[1]",
+        "direction": "INPUT",
+        "use": "SIGNAL",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            58800,
+            7500,
+            60000,
+            8100
+          ]
+        ],
+        "edge": "E",
+        "locked": true,
+        "net_class": "digital_signal"
+      },
+      {
+        "name": "dac_code[0]",
+        "direction": "INPUT",
+        "use": "SIGNAL",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            58800,
+            4500,
+            60000,
+            5100
+          ]
+        ],
+        "edge": "E",
+        "locked": true,
+        "net_class": "digital_signal"
+      },
+      {
+        "name": "sample_en",
+        "direction": "INPUT",
+        "use": "SIGNAL",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            58800,
+            28500,
+            60000,
+            29100
+          ]
+        ],
+        "edge": "E",
+        "locked": true,
+        "net_class": "digital_signal"
+      },
+      {
+        "name": "cmp_clk",
+        "direction": "INPUT",
+        "use": "SIGNAL",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            58800,
+            31500,
+            60000,
+            32100
+          ]
+        ],
+        "edge": "E",
+        "locked": true,
+        "net_class": "digital_signal"
+      },
+      {
+        "name": "comp_out",
+        "direction": "OUTPUT",
+        "use": "SIGNAL",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            58800,
+            34500,
+            60000,
+            35100
+          ]
+        ],
+        "edge": "E",
+        "locked": true,
+        "net_class": "digital_signal"
+      },
+      {
+        "name": "vin",
+        "direction": "INPUT",
+        "use": "ANALOG",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            0,
+            14100,
+            1200,
+            14700
+          ]
+        ],
+        "edge": "W",
+        "locked": true,
+        "net_class": "analog_shielded"
+      },
+      {
+        "name": "vref",
+        "direction": "INPUT",
+        "use": "ANALOG",
+        "layer": "Metal3",
+        "rects_dbu": [
+          [
+            0,
+            24900,
+            1200,
+            25500
+          ]
+        ],
+        "edge": "W",
+        "locked": true,
+        "net_class": "analog_shielded"
+      },
+      {
+        "name": "VDD",
+        "direction": "INOUT",
+        "use": "POWER",
+        "layer": "Metal4",
+        "rects_dbu": [
+          [
+            27000,
+            38800,
+            33000,
+            40000
+          ]
+        ],
+        "edge": "N",
+        "locked": true,
+        "net_class": "power"
+      },
+      {
+        "name": "VSS",
+        "direction": "INOUT",
+        "use": "GROUND",
+        "layer": "Metal4",
+        "rects_dbu": [
+          [
+            27000,
+            0,
+            33000,
+            1200
+          ]
+        ],
+        "edge": "S",
+        "locked": true,
+        "net_class": "ground"
+      }
+    ],
+    "obs": [
+      {
+        "layer": "Metal1",
+        "policy": "blanket"
+      },
+      {
+        "layer": "Metal2",
+        "policy": "blanket"
+      },
+      {
+        "layer": "Metal3",
+        "policy": "blanket"
+      },
+      {
+        "layer": "Metal4",
+        "policy": "blanket"
+      },
+      {
+        "layer": "Metal5",
+        "policy": "blanket"
+      },
+      {
+        "layer": "TopMetal1",
+        "policy": "blanket"
+      }
+    ],
+    "route_through": [
+      "TopMetal2"
+    ],
+    "estimator": null
+  },
+  "timing": {
+    "model": "stub",
+    "pins": {
+      "cmp_clk": {
+        "cap_ff": 10.0
+      },
+      "comp_out": {
+        "cap_ff": 5.0
+      },
+      "dac_code[0]": {
+        "cap_ff": 8.0
+      },
+      "dac_code[1]": {
+        "cap_ff": 8.0
+      },
+      "dac_code[2]": {
+        "cap_ff": 8.0
+      },
+      "dac_code[3]": {
+        "cap_ff": 8.0
+      },
+      "dac_code[4]": {
+        "cap_ff": 8.0
+      },
+      "dac_code[5]": {
+        "cap_ff": 8.0
+      },
+      "dac_code[6]": {
+        "cap_ff": 8.0
+      },
+      "dac_code[7]": {
+        "cap_ff": 8.0
+      },
+      "sample_en": {
+        "cap_ff": 6.0
+      },
+      "vin": {
+        "cap_ff": 40.0
+      },
+      "vref": {
+        "cap_ff": 100.0
+      }
+    },
+    "sdc": null
+  },
+  "views": {
+    "lef": null,
+    "lib": {},
+    "verilog": null,
+    "gds_real": null,
+    "gds_preview": null,
+    "cdl": null,
+    "pex_spice": null,
+    "spef": null
+  },
+  "evidence": {
+    "contract": {
+      "status": "locked",
+      "interface_rev": "sha256:31fc91d590ef0078d25bf0ade8730cbea41960f873743e9ff0235a97acffb6f7"
+    },
+    "drc": {
+      "status": "unverified"
+    },
+    "lvs": {
+      "status": "unverified"
+    },
+    "pex": {
+      "status": "absent"
+    }
+  },
+  "revs": {
+    "interface_rev": "sha256:31fc91d590ef0078d25bf0ade8730cbea41960f873743e9ff0235a97acffb6f7",
+    "body_rev": "sha256:8ac5ab3e566a44a9f68e35c5eb209c1c4cbb149d6b561b33e96acbf31ddaf96c"
+  }
+}

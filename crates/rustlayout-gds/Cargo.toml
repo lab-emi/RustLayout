@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 [package]
 name = "rustlayout-gds"
 version.workspace = true
@@ -17,7 +20,6 @@ rustlayout-core.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
-rustlayout-benchgen = { path = "../rustlayout-benchgen" }
 serde_json.workspace = true
 
 [lints]

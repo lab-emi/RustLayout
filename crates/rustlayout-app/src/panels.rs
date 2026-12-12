@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 //! `egui_dock` Signal Forge v2 workbench panels, CAD overlays, and KLayout keyboard shortcuts.
 
 use std::path::PathBuf;
@@ -20,7 +23,9 @@ use crate::menu::{
     AppAction, cmd_prefix, draw_about_modal, draw_info_modal, draw_menu_bar, draw_shortcuts_modal,
 };
 use crate::state::WorkbenchState;
-use crate::theme::{SF_BORDER, SF_COPPER, SF_INK, SF_MINT, SF_PAPER, SF_SLATE, dock_style};
+use crate::theme::{
+    SF_AMBER, SF_BORDER, SF_COPPER, SF_INK, SF_MINT, SF_PAPER, SF_SLATE, dock_style,
+};
 use crate::tools::{ActiveTool, Bookmark, SnapKind};
 
 /// Dockable panel tabs in the RustLayout workbench.
@@ -173,6 +178,11 @@ fn draw_toolbar(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut ViewportBr
         }
         ui.separator();
 
+        if state.editor.is_some() {
+            draw_edit_toolbar(ui, state);
+            ui.separator();
+        }
+
         if ui
             .button("Fit [F]")
             .on_hover_text("Zoom to full top cell (F / F2)")
@@ -276,6 +286,15 @@ fn draw_status_bar(ui: &mut Ui, state: &WorkbenchState) {
         if state.is_loading {
             ui.spinner();
         }
+        if let Some(banner) = &state.eco_banner {
+            ui.label(
+                RichText::new(format!("\u{26a0} {banner}"))
+                    .size(11.5)
+                    .strong()
+                    .color(SF_AMBER),
+            );
+            ui.separator();
+        }
         ui.label(
             RichText::new(&state.status_message)
                 .size(11.5)
@@ -314,6 +333,75 @@ fn draw_status_bar(ui: &mut Ui, state: &WorkbenchState) {
     });
 }
 
+fn draw_edit_toolbar(ui: &mut Ui, state: &mut WorkbenchState) {
+    for (tool, label, tip) in [
+        (
+            ActiveTool::DrawRect,
+            "Rect",
+            "Draw rectangle on the active layer (B)",
+        ),
+        (
+            ActiveTool::DrawPath,
+            "Path",
+            "Draw path: click vertices, double-click / Enter to finish (P)",
+        ),
+        (
+            ActiveTool::PlacePin,
+            "Pin",
+            "Place pin rectangle + label (N)",
+        ),
+        (
+            ActiveTool::Move,
+            "Move",
+            "Click to select, drag to move (V)",
+        ),
+        (ActiveTool::Stretch, "Stretch", "Drag the nearest edge (T)"),
+    ] {
+        if ui
+            .selectable_label(state.tool == tool, label)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            state.tool = tool;
+            state.active_ruler_start = None;
+            state.edit_path_points.clear();
+            state.edit_drag_start = None;
+        }
+    }
+    let undo_tip = format!("Undo ({}+Z)", cmd_prefix());
+    let redo_tip = format!("Redo ({}+Shift+Z)", cmd_prefix());
+    let (can_undo, can_redo) = state.editor.as_ref().map_or((false, false), |ed| {
+        (ed.session().undo_depth() > 0, ed.session().redo_depth() > 0)
+    });
+    if ui
+        .add_enabled(can_undo, egui::Button::new("Undo"))
+        .on_hover_text(undo_tip)
+        .clicked()
+    {
+        state.edit_undo();
+    }
+    if ui
+        .add_enabled(can_redo, egui::Button::new("Redo"))
+        .on_hover_text(redo_tip)
+        .clicked()
+    {
+        state.edit_redo();
+    }
+    if let Some(ed) = state.editor.as_mut() {
+        ui.label(RichText::new("L/P").monospace().size(11.0))
+            .on_hover_text("Active drawing layer / purpose (datatype)");
+        ui.add(egui::DragValue::new(&mut ed.layer).speed(0.2));
+        ui.add(egui::DragValue::new(&mut ed.purpose).speed(0.2));
+        ui.label(RichText::new("W").monospace().size(11.0))
+            .on_hover_text("Path width (DBU)");
+        ui.add(
+            egui::DragValue::new(&mut ed.path_width)
+                .speed(5.0)
+                .range(1..=10_000_000),
+        );
+    }
+}
+
 fn handle_global_shortcuts(ui: &Ui, state: &mut WorkbenchState, bridge: &mut ViewportBridge) {
     let ctx = ui.ctx();
     let cmd = Modifiers::COMMAND;
@@ -321,8 +409,28 @@ fn handle_global_shortcuts(ui: &Ui, state: &mut WorkbenchState, bridge: &mut Vie
 
     // Global menu & modal shortcuts that should work even while a search/filter input is focused
     let mut handled_global = false;
+    let editing = state.editor.is_some();
     ctx.input_mut(|i| {
-        if i.consume_key(cmd_shift, Key::D) {
+        if editing && i.consume_key(cmd_shift, Key::Z) {
+            state.edit_redo();
+            handled_global = true;
+        } else if editing && i.consume_key(cmd, Key::Z) {
+            state.edit_undo();
+            handled_global = true;
+        } else if editing && i.consume_key(cmd_shift, Key::S) {
+            bridge.push_action(AppAction::SaveRlayoutAsDialog);
+            handled_global = true;
+        } else if editing && i.consume_key(cmd, Key::S) {
+            if state.editor.as_ref().is_some_and(|ed| ed.path().is_some()) {
+                state.edit_save();
+            } else {
+                bridge.push_action(AppAction::SaveRlayoutAsDialog);
+            }
+            handled_global = true;
+        } else if editing && i.consume_key(cmd_shift, Key::G) {
+            bridge.push_action(AppAction::ExportGdsDialog);
+            handled_global = true;
+        } else if i.consume_key(cmd_shift, Key::D) {
             bridge.push_action(AppAction::OpenDiffDialog);
             handled_global = true;
         } else if i.consume_key(cmd_shift, Key::L) {
@@ -387,6 +495,8 @@ fn handle_global_shortcuts(ui: &Ui, state: &mut WorkbenchState, bridge: &mut Vie
             state.tool = ActiveTool::Navigate;
             state.active_ruler_start = None;
             state.drag_box_world = None;
+            state.edit_path_points.clear();
+            state.edit_drag_start = None;
             state.command_palette_open = false;
             state.goto_open = false;
             state.info_modal_open = false;
@@ -401,6 +511,9 @@ fn handle_global_shortcuts(ui: &Ui, state: &mut WorkbenchState, bridge: &mut Vie
         }
         if i.key_pressed(Key::Z) && !i.modifiers.any() {
             state.tool = ActiveTool::ZoomBox;
+        }
+        if editing {
+            handle_edit_keys(i, state);
         }
         if i.key_pressed(Key::K) && i.modifiers.shift {
             state.rulers.clear();
@@ -460,6 +573,39 @@ fn handle_global_shortcuts(ui: &Ui, state: &mut WorkbenchState, bridge: &mut Vie
             }
         }
     });
+}
+
+/// Plain-key editing shortcuts (only while an editable `.rlayout` is open).
+fn handle_edit_keys(i: &egui::InputState, state: &mut WorkbenchState) {
+    let plain = !i.modifiers.any();
+    for (key, tool) in [
+        (Key::B, ActiveTool::DrawRect),
+        (Key::P, ActiveTool::DrawPath),
+        (Key::N, ActiveTool::PlacePin),
+        (Key::V, ActiveTool::Move),
+        (Key::T, ActiveTool::Stretch),
+    ] {
+        if plain && i.key_pressed(key) {
+            state.tool = tool;
+            state.active_ruler_start = None;
+            state.edit_path_points.clear();
+            state.edit_drag_start = None;
+        }
+    }
+    if i.key_pressed(Key::Enter) && state.tool == ActiveTool::DrawPath {
+        state.edit_finish_path();
+    }
+    if plain && (i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
+        state.edit_delete();
+    }
+    if i.key_pressed(Key::X) && plain {
+        state.edit_mirror(rustlayout_edit::MirrorAxis::X);
+    } else if i.key_pressed(Key::X) && i.modifiers.shift_only() {
+        state.edit_mirror(rustlayout_edit::MirrorAxis::Y);
+    }
+    if i.key_pressed(Key::O) && plain {
+        state.edit_rotate(90);
+    }
 }
 
 struct WorkbenchTabViewer<'a> {
@@ -559,6 +705,13 @@ fn draw_viewport_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewp
         )
     };
 
+    // Press origin of the current primary drag in exact world DBU (edit-tool anchors).
+    let press_world = ui.input(|i| i.pointer.press_origin()).map(|p| {
+        let (px, py) = pos_to_phys(p);
+        let (wx, wy) = state.camera.screen_to_world(px, py);
+        PointI64::new(wx.round() as i64, wy.round() as i64)
+    });
+
     // Pointer hover -> update exact DBU world cursor + magnetic ruler snap
     if let Some(hover_pos) = response.hover_pos() {
         let (px, py) = pos_to_phys(hover_pos);
@@ -601,26 +754,41 @@ fn draw_viewport_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewp
         }
 
         // Rubber-band ZoomBox (`Shift+Drag` or ZoomBox tool) or Box-Select (`Select` tool)
+        let edit_box = matches!(state.tool, ActiveTool::DrawRect | ActiveTool::PlacePin);
         let box_drag = response.dragged_by(egui::PointerButton::Primary)
             && (state.tool == ActiveTool::ZoomBox
                 || state.tool == ActiveTool::Select
+                || edit_box
                 || (state.tool == ActiveTool::Navigate && shift_held));
         if box_drag {
             if let Some(cur) = state.cursor_world {
                 match state.drag_box_world {
                     Some((start, _)) => state.drag_box_world = Some((start, cur)),
+                    None if edit_box => {
+                        state.drag_box_world = Some((press_world.unwrap_or(cur), cur));
+                    }
                     None => state.drag_box_world = Some((cur, cur)),
                 }
             }
         } else if response.drag_stopped_by(egui::PointerButton::Primary) {
             if let Some((a, b)) = state.drag_box_world.take() {
                 let r = RectI64::from_corners(a.x, a.y, b.x, b.y);
-                if r.width() > 0 && r.height() > 0 {
-                    if state.tool == ActiveTool::Select {
-                        state.pick_in_box(r);
-                    } else {
-                        state.zoom_to_rect(r, 0.02);
+                match state.tool {
+                    // Edit gestures dispatch `rustlayout.edit.v1` ops through the session.
+                    ActiveTool::DrawRect => {
+                        state.edit_draw_rect(a, b);
                     }
+                    ActiveTool::PlacePin => {
+                        state.edit_place_pin(a, b);
+                    }
+                    _ if r.width() > 0 && r.height() > 0 => {
+                        if state.tool == ActiveTool::Select {
+                            state.pick_in_box(r);
+                        } else {
+                            state.zoom_to_rect(r, 0.02);
+                        }
+                    }
+                    _ => {}
                 }
             } else if state.in_motion {
                 state.in_motion = false;
@@ -630,15 +798,47 @@ fn draw_viewport_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewp
         }
     }
 
-    // Primary click actions (Ruler / Select)
+    // Edit drags: `Move` grabs the record under the press point, `Stretch` grabs an edge; both
+    // dispatch a single op on release.
+    let edit_drag_tool = matches!(state.tool, ActiveTool::Move | ActiveTool::Stretch);
+    if edit_drag_tool && response.dragged_by(egui::PointerButton::Primary) {
+        if state.edit_drag_start.is_none() {
+            if let Some(start) = press_world.or(state.cursor_world) {
+                state.edit_drag_start = Some(start);
+                if state.tool == ActiveTool::Move {
+                    state.edit_grab_at(start);
+                }
+            }
+        }
+    } else if edit_drag_tool && response.drag_stopped_by(egui::PointerButton::Primary) {
+        if let (Some(from), Some(to)) = (state.edit_drag_start.take(), state.cursor_world) {
+            if state.tool == ActiveTool::Move {
+                state.edit_move(from, to);
+            } else {
+                state.edit_stretch(from, to);
+            }
+        }
+    }
+
+    // Primary click actions (Ruler / Select / edit tools)
     if response.clicked_by(egui::PointerButton::Primary) {
         if let Some(wpt) = state.cursor_world {
+            let additive = ui.input(|i| i.modifiers.shift);
             match state.tool {
                 ActiveTool::Ruler => state.click_ruler(wpt),
                 ActiveTool::Select | ActiveTool::Navigate => state.pick_at_world(wpt),
-                ActiveTool::ZoomBox => {}
+                ActiveTool::DrawPath => state.edit_path_click(wpt),
+                ActiveTool::Move | ActiveTool::Stretch => {
+                    state.edit_select_at(wpt, additive);
+                }
+                ActiveTool::ZoomBox | ActiveTool::DrawRect | ActiveTool::PlacePin => {}
             }
         }
+    }
+    if state.tool == ActiveTool::DrawPath
+        && response.double_clicked_by(egui::PointerButton::Primary)
+    {
+        state.edit_finish_path();
     }
 
     let cam_snapshot = state.camera;
@@ -710,6 +910,42 @@ fn draw_viewport_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewp
             0.0,
             Stroke::new(1.8, stroke_col),
             egui::StrokeKind::Outside,
+        );
+    }
+
+    // 2b. Editable-document selection, in-progress path, and edit-drag previews
+    if let Some(ed) = state.editor.as_ref() {
+        for uid in ed.selection() {
+            if let Some(bb) = rustlayout_edit::record_bbox(ed.doc(), ed.cell(), uid) {
+                let p0 = world_to_screen(bb.min_x as f64, bb.max_y as f64);
+                let p1 = world_to_screen(bb.max_x as f64, bb.min_y as f64);
+                painter.rect_stroke(
+                    Rect::from_two_pos(p0, p1).expand(2.0),
+                    0.0,
+                    Stroke::new(2.0, SF_COPPER),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+    }
+    if !state.edit_path_points.is_empty() {
+        let mut pts: Vec<Pos2> = state
+            .edit_path_points
+            .iter()
+            .map(|p| world_to_screen(p.x as f64, p.y as f64))
+            .collect();
+        if let Some(c) = state.cursor_world {
+            pts.push(world_to_screen(c.x as f64, c.y as f64));
+        }
+        painter.add(egui::Shape::line(pts, Stroke::new(2.0, SF_COPPER)));
+    }
+    if let (Some(a), Some(b)) = (state.edit_drag_start, state.cursor_world) {
+        painter.line_segment(
+            [
+                world_to_screen(a.x as f64, a.y as f64),
+                world_to_screen(b.x as f64, b.y as f64),
+            ],
+            Stroke::new(1.5, SF_MINT),
         );
     }
 
@@ -1388,6 +1624,16 @@ fn draw_inspector_tab(ui: &mut Ui, state: &mut WorkbenchState) {
             if state.selection.is_empty() {
                 ui.label(RichText::new("Click or box-select shapes in viewport").color(SF_SLATE));
             } else {
+                if ui
+                    .button("Focus Schematic")
+                    .on_hover_text(
+                        "Publish the selected nets / instances as a semantic rusteda.focus.v1 \
+                         cross-probe for RustSchem (layout DBU only in a layout:<top> hint)",
+                    )
+                    .clicked()
+                {
+                    let _ = state.focus_schematic_from_selection();
+                }
                 let mut zoom_target = None;
                 for (i, hit) in state.selection.iter().enumerate().take(16) {
                     let b = hit.world_bbox;

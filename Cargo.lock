@@ -2551,8 +2551,10 @@ dependencies = [
  "rustlayout-benchgen",
  "rustlayout-core",
  "rustlayout-db",
+ "rustlayout-edit",
  "rustlayout-gds",
  "rustlayout-render",
+ "rustlayout-sdl",
  "rustlayout-style",
  "rustrcx-core",
  "rustrcx-formats",
@@ -2571,6 +2573,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "rustlayout-core",
+ "rustlayout-gds",
  "serde",
  "serde_json",
 ]
@@ -2587,9 +2590,15 @@ dependencies = [
  "rustlayout-benchgen",
  "rustlayout-core",
  "rustlayout-db",
+ "rustlayout-edit",
  "rustlayout-gds",
+ "rustlayout-lef",
+ "rustlayout-pcell",
  "rustlayout-render",
+ "rustlayout-route",
+ "rustlayout-sdl",
  "rustlayout-style",
+ "rustlayout-tech",
  "rustrcx-formats",
  "rustrcx-profile",
  "rustrcx-solver",
@@ -2628,16 +2637,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustlayout-edit"
+version = "0.1.0"
+dependencies = [
+ "rustlayout-core",
+ "rustlayout-db",
+ "rustlayout-gds",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "rustlayout-gds"
 version = "0.1.0"
 dependencies = [
  "flate2",
  "memmap2",
  "rayon",
- "rustlayout-benchgen",
  "rustlayout-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rustlayout-lef"
+version = "0.1.0"
+dependencies = [
+ "rustlayout-edit",
+ "rustlayout-tech",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "rustlayout-pcell"
+version = "0.1.0"
+dependencies = [
+ "rustlayout-core",
+ "rustlayout-edit",
+ "rustlayout-tech",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -2658,6 +2700,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustlayout-route"
+version = "0.1.0"
+dependencies = [
+ "rustlayout-edit",
+ "rustlayout-pcell",
+ "rustlayout-tech",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rustlayout-sdl"
+version = "0.1.0"
+dependencies = [
+ "rustlayout-core",
+ "rustlayout-edit",
+ "rustlayout-lef",
+ "rustlayout-pcell",
+ "rustlayout-route",
+ "rustlayout-tech",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "rustlayout-style"
 version = "0.1.0"
 dependencies = [
@@ -2667,9 +2735,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustlayout-tech"
+version = "0.1.0"
+dependencies = [
+ "rustlayout-core",
+ "rustlayout-edit",
+ "rustrcx-profile",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rustrcx-core"
 version = "0.1.0"
-source = "git+https://github.com/lab-emi/RustRCX.git?rev=1fcbe1f2566baad509b0239cdc036deaac734eda#1fcbe1f2566baad509b0239cdc036deaac734eda"
 dependencies = [
  "rayon",
  "serde",
@@ -2681,7 +2759,6 @@ dependencies = [
 [[package]]
 name = "rustrcx-formats"
 version = "0.1.0"
-source = "git+https://github.com/lab-emi/RustRCX.git?rev=1fcbe1f2566baad509b0239cdc036deaac734eda#1fcbe1f2566baad509b0239cdc036deaac734eda"
 dependencies = [
  "rayon",
  "rustrcx-core",
@@ -2694,7 +2771,6 @@ dependencies = [
 [[package]]
 name = "rustrcx-gds"
 version = "0.1.0"
-source = "git+https://github.com/lab-emi/RustRCX.git?rev=1fcbe1f2566baad509b0239cdc036deaac734eda#1fcbe1f2566baad509b0239cdc036deaac734eda"
 dependencies = [
  "flate2",
  "rayon",
@@ -2711,7 +2787,6 @@ dependencies = [
 [[package]]
 name = "rustrcx-profile"
 version = "0.1.0"
-source = "git+https://github.com/lab-emi/RustRCX.git?rev=1fcbe1f2566baad509b0239cdc036deaac734eda#1fcbe1f2566baad509b0239cdc036deaac734eda"
 dependencies = [
  "rustrcx-core",
  "serde",
@@ -2723,10 +2798,10 @@ dependencies = [
 [[package]]
 name = "rustrcx-solver"
 version = "0.1.0"
-source = "git+https://github.com/lab-emi/RustRCX.git?rev=1fcbe1f2566baad509b0239cdc036deaac734eda#1fcbe1f2566baad509b0239cdc036deaac734eda"
 dependencies = [
  "rayon",
  "rustc-hash 2.1.2",
+ "rusteda-compute",
  "rustrcx-core",
  "rustrcx-formats",
  "rustrcx-gds",

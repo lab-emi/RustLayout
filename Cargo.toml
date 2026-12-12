@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 [workspace]
 members = [
     "crates/rustlayout-core",
@@ -8,6 +11,12 @@ members = [
     "crates/rustlayout-app",
     "crates/rustlayout-cli",
     "crates/rustlayout-benchgen",
+    "crates/rustlayout-edit",
+    "crates/rustlayout-tech",
+    "crates/rustlayout-pcell",
+    "crates/rustlayout-route",
+    "crates/rustlayout-lef",
+    "crates/rustlayout-sdl",
 ]
 resolver = "3"
 
@@ -27,12 +36,20 @@ rustlayout-db = { path = "crates/rustlayout-db" }
 rustlayout-style = { path = "crates/rustlayout-style" }
 rustlayout-render = { path = "crates/rustlayout-render" }
 rustlayout-app = { path = "crates/rustlayout-app" }
-# Shared RustRCX parasitic extraction submodule pinned to exact published commit.
-rustrcx-core = { git = "https://github.com/lab-emi/RustRCX.git", rev = "1fcbe1f2566baad509b0239cdc036deaac734eda" }
-rustrcx-profile = { git = "https://github.com/lab-emi/RustRCX.git", rev = "1fcbe1f2566baad509b0239cdc036deaac734eda" }
-rustrcx-formats = { git = "https://github.com/lab-emi/RustRCX.git", rev = "1fcbe1f2566baad509b0239cdc036deaac734eda" }
-rustrcx-gds = { git = "https://github.com/lab-emi/RustRCX.git", rev = "1fcbe1f2566baad509b0239cdc036deaac734eda" }
-rustrcx-solver = { git = "https://github.com/lab-emi/RustRCX.git", rev = "1fcbe1f2566baad509b0239cdc036deaac734eda" }
+rustlayout-edit = { path = "crates/rustlayout-edit" }
+rustlayout-tech = { path = "crates/rustlayout-tech" }
+rustlayout-pcell = { path = "crates/rustlayout-pcell" }
+rustlayout-route = { path = "crates/rustlayout-route" }
+rustlayout-lef = { path = "crates/rustlayout-lef" }
+rustlayout-sdl = { path = "crates/rustlayout-sdl" }
+# Shared RustRCX parasitic extraction engine, resolved from the sibling `modules/RustRCX`
+# submodule checkout (aligned with the monorepo pin `74535b0`: device-terminal remapping and
+# hierarchical GDS extraction needed by RustLayout PEX).
+rustrcx-core = { path = "../RustRCX/crates/rustrcx-core" }
+rustrcx-profile = { path = "../RustRCX/crates/rustrcx-profile" }
+rustrcx-formats = { path = "../RustRCX/crates/rustrcx-formats" }
+rustrcx-gds = { path = "../RustRCX/crates/rustrcx-gds" }
+rustrcx-solver = { path = "../RustRCX/crates/rustrcx-solver" }
 rusteda-compute = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "ed184675a2e07c61957e2b392c5c937ff0581de7", features = ["metal"] }
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 clap = { version = "=4.6.7", features = ["derive", "env"] }
@@ -50,6 +67,7 @@ rayon = "=1.12.0"
 rfd = "=0.18.0"
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149", features = ["float_roundtrip"] }
+sha2 = "=0.10.9"
 thiserror = "=2.0.18"
 wgpu = "=30.0.2"
 winit = "=0.30.13"

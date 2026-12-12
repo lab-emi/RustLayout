@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 //! Direct `winit 0.30` event loop + `wgpu 30` swapchain + zero-copy `egui-wgpu 0.37` host.
 //!
 //! Uses `ControlFlow::Wait` when idle (0% CPU/GPU at rest!) and wakes instantaneously on user
@@ -605,8 +608,8 @@ impl WorkbenchApp {
                     let picked = self
                         .build_file_dialog("Open IC Layout")
                         .add_filter(
-                            "IC Layouts (GDSII, OASIS, RLAY)",
-                            &["gds", "gds2", "gz", "oas", "oasis", "rlay"],
+                            "IC Layouts (GDSII, OASIS, RLAY, RLAYOUT)",
+                            &["gds", "gds2", "gz", "oas", "oasis", "rlay", "rlayout"],
                         )
                         .add_filter("KLayout Layer Properties", &["lyp"])
                         .add_filter("All Files", &["*"])
@@ -619,8 +622,8 @@ impl WorkbenchApp {
                     let picked = self
                         .build_file_dialog("Open XOR Diff Reference Layout")
                         .add_filter(
-                            "IC Layouts (GDSII, OASIS, RLAY)",
-                            &["gds", "gds2", "gz", "oas", "oasis", "rlay"],
+                            "IC Layouts (GDSII, OASIS, RLAY, RLAYOUT)",
+                            &["gds", "gds2", "gz", "oas", "oasis", "rlay", "rlayout"],
                         )
                         .add_filter("All Files", &["*"])
                         .pick_file();
@@ -680,6 +683,55 @@ impl WorkbenchApp {
                         .save_file();
                     if let Some(path) = picked {
                         self.state.save_rlay_async(path);
+                    }
+                }
+                AppAction::NewRlayoutDialog => {
+                    let picked = self
+                        .build_file_dialog("New Editable Layout (.rlayout)")
+                        .add_filter("RustLayout Document", &["rlayout"])
+                        .set_file_name("layout.rlayout")
+                        .save_file();
+                    if let Some(path) = picked {
+                        let top = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic()))
+                            .unwrap_or("TOP")
+                            .to_owned();
+                        if let Err(e) = self.state.new_rlayout(&path, &top, None) {
+                            self.state.status_message = format!("New layout failed: {e}");
+                        }
+                    }
+                }
+                AppAction::SaveRlayoutAsDialog => {
+                    let default_name = format!("{}.rlayout", self.default_export_stem());
+                    let picked = self
+                        .build_file_dialog("Save Editable Layout (.rlayout)")
+                        .add_filter("RustLayout Document", &["rlayout"])
+                        .set_file_name(&default_name)
+                        .save_file();
+                    if let Some(path) = picked {
+                        self.state.edit_save_as(&path);
+                    }
+                }
+                AppAction::ExportGdsDialog => {
+                    let default_name = format!("{}.gds", self.default_export_stem());
+                    let picked = self
+                        .build_file_dialog("Export GDSII (.gds)")
+                        .add_filter("GDSII Stream", &["gds"])
+                        .set_file_name(&default_name)
+                        .save_file();
+                    if let Some(path) = picked {
+                        self.state.edit_export_gds(&path);
+                    }
+                }
+                AppAction::ApplyOpsDialog => {
+                    let picked = self
+                        .build_file_dialog("Apply Op Batch (rustlayout.edit.v1)")
+                        .add_filter("Edit batch", &["json"])
+                        .pick_file();
+                    if let Some(path) = picked {
+                        self.state.edit_apply_ops(&path);
                     }
                 }
                 AppAction::Quit => {

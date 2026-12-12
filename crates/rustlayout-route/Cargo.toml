@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+
+[package]
+name = "rustlayout-route"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Deterministic integer-DBU multi-layer DRC-aware Manhattan A* router with via stacks, named-terminal attachment, differential-pair symmetry, shielding, and geometric connectivity checks"
+
+[dependencies]
+rustlayout-edit.workspace = true
+rustlayout-tech.workspace = true
+rustlayout-pcell.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

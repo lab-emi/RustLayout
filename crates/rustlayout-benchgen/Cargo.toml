@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 [package]
 name = "rustlayout-benchgen"
 version.workspace = true
@@ -12,6 +15,7 @@ description = "Deterministic GDSII canonical fixture, hostile fuzz, and multi-GB
 [dependencies]
 clap.workspace = true
 rustlayout-core.workspace = true
+rustlayout-gds.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

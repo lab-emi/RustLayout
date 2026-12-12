@@ -1,0 +1,128 @@
+{
+  "schema": "rustlayout.sdl-build.v1",
+  "pdk": "ihp-sg13g2",
+  "sources": ["sar_cmp_ihp.sp", "sar_cdac_ihp.sp", "sar_analog_macro.cdl"],
+  "contract": "sar_analog.abstract.json",
+  "overrides": {
+    "Xdac/R_ref": {"max_seg": "14"},
+    "Xcmp/R_bp1": {"max_seg": "3.5"},
+    "Xcmp/R_bn": {"max_seg": "3.5"},
+    "Xcmp/R_bp2": {"max_seg": "3.5"},
+    "Xdac/R_term": {"segments": "3"},
+    "Xdac/R_b0": {"segments": "3"},
+    "Xdac/R_b1": {"segments": "3"},
+    "Xdac/R_b2": {"segments": "3"},
+    "Xdac/R_b3": {"segments": "3"},
+    "Xdac/R_b4": {"segments": "3"},
+    "Xdac/R_b5": {"segments": "3"},
+    "Xdac/R_b6": {"segments": "3"},
+    "Xdac/R_b7": {"segments": "3"}
+  },
+  "rounds": 4,
+  "blocks": [
+    {
+      "cell": "sar_analog",
+      "outline": [0, 0, 60000, 40000],
+      "flatten": true,
+      "gap": 600,
+      "well_gap": 900,
+      "groups": [
+        {"name": "comparator", "prefixes": ["Xcmp/", "C_"], "region": [1200, 1200, 34200, 38800]},
+        {"name": "dac", "prefixes": ["Xdac/"], "region": [35400, 1200, 57600, 38800]}
+      ],
+      "pins": [
+        {"name": "vin", "metal": "m3", "rect": [0, 14100, 1200, 14700], "direction": "input", "use": "analog"},
+        {"name": "vref", "metal": "m3", "rect": [0, 24900, 1200, 25500], "direction": "input", "use": "analog"},
+        {
+          "name": "dac_code_0",
+          "metal": "m3",
+          "rect": [58800, 4500, 60000, 5100],
+          "direction": "input",
+          "use": "signal"
+        },
+        {
+          "name": "dac_code_1",
+          "metal": "m3",
+          "rect": [58800, 7500, 60000, 8100],
+          "direction": "input",
+          "use": "signal"
+        },
+        {
+          "name": "dac_code_2",
+          "metal": "m3",
+          "rect": [58800, 10500, 60000, 11100],
+          "direction": "input",
+          "use": "signal"
+        },
+        {
+          "name": "dac_code_3",
+          "metal": "m3",
+          "rect": [58800, 13500, 60000, 14100],
+          "direction": "input",
+          "use": "signal"
+        },
+        {
+          "name": "dac_code_4",
+          "metal": "m3",
+          "rect": [58800, 16500, 60000, 17100],
+          "direction": "input",
+          "use": "signal"
+        },
+        {
+          "name": "dac_code_5",
+          "metal": "m3",
+          "rect": [58800, 19500, 60000, 20100],
+          "direction": "input",
+          "use": "signal"
+        },
+        {
+          "name": "dac_code_6",
+          "metal": "m3",
+          "rect": [58800, 22500, 60000, 23100],
+          "direction": "input",
+          "use": "signal"
+        },
+        {
+          "name": "dac_code_7",
+          "metal": "m3",
+          "rect": [58800, 25500, 60000, 26100],
+          "direction": "input",
+          "use": "signal"
+        },
+        {
+          "name": "sample_en",
+          "metal": "m3",
+          "rect": [58800, 28500, 60000, 29100],
+          "direction": "input",
+          "use": "signal"
+        },
+        {
+          "name": "cmp_clk",
+          "metal": "m3",
+          "rect": [58800, 31500, 60000, 32100],
+          "direction": "input",
+          "use": "signal"
+        },
+        {
+          "name": "comp_out",
+          "metal": "m3",
+          "rect": [58800, 34500, 60000, 35100],
+          "direction": "output",
+          "use": "signal"
+        },
+        {"name": "VDD", "metal": "m4", "rect": [27000, 38800, 33000, 40000], "direction": "inout", "use": "power"},
+        {"name": "VSS", "metal": "m4", "rect": [27000, 0, 33000, 1200], "direction": "inout", "use": "ground"}
+      ],
+      "nets": [
+        {
+          "net": "vin",
+          "options": {"shield": "VSS"}
+        },
+        {
+          "net": "vref",
+          "options": {"shield": "VSS"}
+        }
+      ]
+    }
+  ]
+}

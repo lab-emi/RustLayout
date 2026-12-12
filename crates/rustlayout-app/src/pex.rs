@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 //! Direct zero-reparse `RustRCX` parasitic extraction bridge for [`LayoutDb`]
 //! (supporting `.gds`, `.gds.gz`, `.oas`, and zero-copy `.rlay` layouts).
 
@@ -10,7 +13,7 @@ use rustlayout_gds::CellId;
 use rustlayout_style::PdkPreset;
 use rustrcx_core::geom::Rect as RcxRect;
 use rustrcx_formats::overlay::ParasiticOverlay;
-use rustrcx_formats::spice::ExtractionMode;
+use rustrcx_formats::spice::{ExtractionMode, SpiceSubckt};
 use rustrcx_gds::{
     FlattenedLayout, GdsExtractConfig, GdsExtractionResult, GdsLabel, extract_flattened_layout,
     path_to_rects, polygon_to_rects,
@@ -19,6 +22,154 @@ use rustrcx_profile::{Corner, GdsLayerPair, PdkKind, ProcessStack, builtin_stack
 use rustrcx_solver::{
     Bem3dConfig, Fd3dConfig, ReduceMode, SolverEngine, reduce_rc_network, refine_with_3d_solver,
 };
+
+/// Port policy of a `RustRCX` `.SUBCKT` netlist emitted by `RustLayout`.
+///
+/// `RustRCX`'s `GdsExtractionResult::to_spice_subckt` (`rustrcx-gds/src/pipeline.rs`) exports the
+/// labeled external port nets as `.SUBCKT` ports, but when a layout carries **no** port label it
+/// falls back to exporting **every extracted net** as a port. That netlist has no meaningful
+/// interface for LVS or post-layout simulation, so `RustLayout` guards it here (using only the
+/// pinned `RustRCX` API, without modifying `RustRCX`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpicePortPolicy {
+    /// Keep `RustRCX`'s output byte-for-byte; a portless fallback is reported as a warning.
+    #[default]
+    AllowPortlessFallback,
+    /// Refuse the portless fallback: the layout must carry labeled external ports.
+    RequireLabeledPorts,
+}
+
+/// A `.SUBCKT` netlist plus a warning when its port list came from the portless fallback.
+#[derive(Debug, Clone)]
+pub struct PexSpiceNetlist {
+    /// The netlist.
+    pub subckt: SpiceSubckt,
+    /// Set when the layout had no labeled external ports and every extracted net became a port
+    /// (not a valid LVS / post-layout simulation interface).
+    pub portless_fallback_warning: Option<String>,
+}
+
+/// Labeled external ports of an extraction (net order of `RustRCX`).
+#[must_use]
+pub fn labeled_port_nets(extraction: &GdsExtractionResult) -> Vec<String> {
+    extraction
+        .layout
+        .nets
+        .iter()
+        .filter(|n| n.is_port)
+        .map(|n| n.name.clone())
+        .collect()
+}
+
+/// Build the `.SUBCKT` netlist of `extraction` under `policy`, guarding the `RustRCX` portless
+/// fallback (see [`SpicePortPolicy`]).
+///
+/// * [`SpicePortPolicy::AllowPortlessFallback`] without `expected_ports`: `RustRCX`'s netlist,
+///   unchanged; a portless layout sets [`PexSpiceNetlist::portless_fallback_warning`].
+/// * [`SpicePortPolicy::RequireLabeledPorts`]: refuses a layout without labeled ports; otherwise
+///   the netlist is identical to the default one (labeled ports in `RustRCX` order).
+/// * `expected_ports` (always strict): the header lists exactly those ports in that order; each
+///   must match a labeled port (exactly, else ASCII case-insensitively, in which case the node
+///   is renamed to the expected spelling throughout the netlist).
+///
+/// # Errors
+/// Returns a message when strict port qualification fails (no labeled ports, an empty, duplicate,
+/// or missing expected port).
+pub fn pex_spice_subckt(
+    extraction: &GdsExtractionResult,
+    substrate_net: &str,
+    policy: SpicePortPolicy,
+    expected_ports: Option<&[String]>,
+) -> Result<PexSpiceNetlist, String> {
+    let cell = &extraction.layout.top_cell;
+    let labeled = labeled_port_nets(extraction);
+    let strict = policy == SpicePortPolicy::RequireLabeledPorts || expected_ports.is_some();
+    if labeled.is_empty() {
+        if strict {
+            return Err(format!(
+                "strict SPICE ports rejected for cell '{cell}': the layout has zero labeled \
+                 external ports (refusing RustRCX's all-nets portless fallback)"
+            ));
+        }
+        return Ok(PexSpiceNetlist {
+            subckt: extraction.to_spice_subckt(substrate_net),
+            portless_fallback_warning: Some(format!(
+                "cell '{cell}' has no labeled external ports: RustRCX exported all {} extracted \
+                 nets as .SUBCKT ports (portless fallback); add port labels or pass \
+                 --require-ports / --ports",
+                extraction.layout.nets.len()
+            )),
+        });
+    }
+    let mut subckt = extraction.to_spice_subckt(substrate_net);
+    if let Some(expected) = expected_ports {
+        subckt.ports = order_expected_ports(&mut subckt, cell, &labeled, expected)?;
+    }
+    Ok(PexSpiceNetlist {
+        subckt,
+        portless_fallback_warning: None,
+    })
+}
+
+/// Validate `expected` against the `labeled` ports and rename case-insensitive matches in place.
+fn order_expected_ports(
+    subckt: &mut SpiceSubckt,
+    cell: &str,
+    labeled: &[String],
+    expected: &[String],
+) -> Result<Vec<String>, String> {
+    if expected.is_empty() {
+        return Err("strict SPICE ports rejected: the expected port list is empty".to_owned());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut missing = Vec::new();
+    let mut rename: BTreeMap<String, String> = BTreeMap::new();
+    for want in expected {
+        if !seen.insert(want.to_ascii_lowercase()) {
+            return Err(format!(
+                "strict SPICE ports rejected: duplicate expected port '{want}'"
+            ));
+        }
+        let found = labeled
+            .iter()
+            .find(|p| *p == want)
+            .or_else(|| labeled.iter().find(|p| p.eq_ignore_ascii_case(want)));
+        match found {
+            Some(found) if found != want => {
+                rename.insert(found.clone(), want.clone());
+            }
+            Some(_) => {}
+            None => missing.push(want.as_str()),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "strict SPICE ports rejected for cell '{cell}': missing labeled external port(s) \
+             [{}] (labeled: [{}])",
+            missing.join(", "),
+            labeled.join(", ")
+        ));
+    }
+    if !rename.is_empty() {
+        let remap = |node: &mut String| {
+            if let Some(canonical) = rename.get(node.as_str()) {
+                node.clone_from(canonical);
+            }
+        };
+        for device in &mut subckt.devices {
+            device.nodes_mut().for_each(remap);
+        }
+        for r in &mut subckt.resistors {
+            remap(&mut r.node_a);
+            remap(&mut r.node_b);
+        }
+        for c in &mut subckt.capacitors {
+            remap(&mut c.node_a);
+            remap(&mut c.node_b);
+        }
+    }
+    Ok(expected.to_vec())
+}
 
 const MAX_FLATTEN_DEPTH: usize = 128;
 const MAX_FLATTEN_SHAPES: usize = 8_000_000;

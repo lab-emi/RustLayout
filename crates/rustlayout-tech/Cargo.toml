@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+
+[package]
+name = "rustlayout-tech"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "PDK tech rules derived from RustDRC decks + RustRCX stacks, Tier 1 drag-time local DRC, and the Tier 2 rustdrc/rustlvs/rustrcx subprocess runner"
+
+[dependencies]
+rustlayout-core.workspace = true
+rustlayout-edit.workspace = true
+rustrcx-profile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
