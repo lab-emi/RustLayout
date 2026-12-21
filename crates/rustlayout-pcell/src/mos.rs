@@ -52,6 +52,29 @@ pub struct RowSpec {
     pub tap: bool,
     /// Body net name.
     pub bulk: String,
+    /// Thick-gate-oxide (3.3 V) device: draws the PDK thick-gate-oxide marker over every
+    /// diffusion of the row and applies the thick-oxide implant / well enclosures.
+    pub hv: bool,
+}
+
+/// IHP SG13G2 thick-gate-oxide (`ThickGateOx`) construction values (nm), from the SG13G2 layout
+/// rules: `TGO.a` 270 extension over Activ and `TGO.c` 340 over gates (one 340 enclosure of
+/// every diffusion covers both), `TGO.f` 860 minimum width; `pSD.i1` 400 pSD enclosure of a
+/// thick-oxide PFET gate; `NW.c1` / `NW.e1` 620 NWell enclosure of thick-oxide P+Activ and
+/// NWell ties; `Gat.a3` / `Gat.a4` 450 / 400 minimum 3.3 V NFET / PFET gate length.
+pub mod hv_rules {
+    /// `TGO.c` (and `TGO.a`): ThickGateOx enclosure of every diffusion (gates included).
+    pub const TGO_ENC: i64 = 340;
+    /// `TGO.f`: ThickGateOx minimum width.
+    pub const TGO_W: i64 = 860;
+    /// `pSD.i1`: pSD enclosure of a PFET gate inside ThickGateOx.
+    pub const PSD_ENC_GATE: i64 = 400;
+    /// `NW.c1` / `NW.e1`: NWell enclosure of P+Activ / NWell ties inside ThickGateOx.
+    pub const NWELL_ENC: i64 = 620;
+    /// `Gat.a3`: minimum 3.3 V NFET gate length.
+    pub const NMOS_MIN_L: i64 = 450;
+    /// `Gat.a4`: minimum 3.3 V PFET gate length.
+    pub const PMOS_MIN_L: i64 = 400;
 }
 
 /// Geometry facts the matched / abutment helpers report.
@@ -513,15 +536,37 @@ pub fn build_row(rc: &Recipe, spec: &RowSpec, b: &mut Builder, kind: &str) -> Ed
             ]
         });
     let grow = |r: R, d: i64| [r[0] - d, r[1] - d, r[2] + d, r[3] + d];
+    let tgo =
+        if spec.hv {
+            Some(rc.t.thick_gate_ox().ok_or_else(|| {
+                gen_err(kind, format!("{} has no thick-gate-oxide layer", rc.pdk))
+            })?)
+        } else {
+            None
+        };
     if spec.pmos {
-        b.rect(rc.pimp, grow(dev_bb, rc.imp_enc));
+        let enc = if spec.hv {
+            rc.imp_enc.max(hv_rules::PSD_ENC_GATE)
+        } else {
+            rc.imp_enc
+        };
+        b.rect(rc.pimp, grow(dev_bb, enc));
     } else if let Some(n) = rc.nimp {
         b.rect(n, grow(dev_bb, rc.imp_enc));
     }
     let mut well_bb = dev_bb;
+    // Every diffusion of the cell (device and tap) lies inside the thick-oxide marker, so no
+    // Activ sits outside it within the cell (`TGO.b` / `TGO.d` hold trivially).
+    let mut oxide_bb = dev_bb;
     if spec.tap {
         let yt = if tap_below { 0 } else { top_upper + p };
         let tap_r = tap_row(rc, b, &spec.bulk, yt, bus_x0, bus_x1);
+        oxide_bb = [
+            oxide_bb[0].min(tap_r[0]),
+            oxide_bb[1].min(tap_r[1]),
+            oxide_bb[2].max(tap_r[2]),
+            oxide_bb[3].max(tap_r[3]),
+        ];
         let imp = if spec.pmos { rc.nimp } else { Some(rc.pimp) };
         if let Some(i) = imp {
             b.rect(i, grow(tap_r, rc.imp_enc));
@@ -535,8 +580,25 @@ pub fn build_row(rc: &Recipe, spec: &RowSpec, b: &mut Builder, kind: &str) -> Ed
             ];
         }
     }
+    if let Some(layer) = tgo {
+        let mut ox = grow(oxide_bb, hv_rules::TGO_ENC);
+        for (lo, hi) in [(0, 2), (1, 3)] {
+            let short = hv_rules::TGO_W - (ox[hi] - ox[lo]);
+            if short > 0 {
+                let half = rc.up((short + 1) / 2);
+                ox[lo] -= half;
+                ox[hi] += half;
+            }
+        }
+        b.rect(layer, ox);
+    }
     if spec.pmos {
-        let mut nw = grow(well_bb, rc.nwell_enc);
+        let enc = if spec.hv {
+            rc.nwell_enc.max(hv_rules::NWELL_ENC)
+        } else {
+            rc.nwell_enc
+        };
+        let mut nw = grow(well_bb, enc);
         if nw[2] - nw[0] < rc.nwell_w {
             nw[2] = nw[0] + rc.nwell_w;
         }
@@ -636,8 +698,8 @@ pub fn mos_kind(pdk: &str, kind: &str) -> Option<bool> {
     match (pdk, k.as_str()) {
         (_, "nmos") => Some(false),
         (_, "pmos") => Some(true),
-        ("ihp-sg13g2", "sg13_lv_nmos") => Some(false),
-        ("ihp-sg13g2", "sg13_lv_pmos") => Some(true),
+        ("ihp-sg13g2", "sg13_lv_nmos" | "sg13_hv_nmos") => Some(false),
+        ("ihp-sg13g2", "sg13_lv_pmos" | "sg13_hv_pmos") => Some(true),
         ("sky130A", "sky130_fd_pr__nfet_01v8") => Some(false),
         ("sky130A", "sky130_fd_pr__pfet_01v8") => Some(true),
         ("gf180mcuD", "nfet_03v3") => Some(false),
@@ -646,7 +708,43 @@ pub fn mos_kind(pdk: &str, kind: &str) -> Option<bool> {
     }
 }
 
-/// Canonical model name of a MOS polarity on a PDK.
+/// Thick-gate-oxide (3.3 V) MOS kind (`sg13_hv_nmos` / `sg13_hv_pmos` on IHP SG13G2).
+#[must_use]
+pub fn mos_is_hv(pdk: &str, kind: &str) -> bool {
+    pdk == "ihp-sg13g2"
+        && matches!(
+            kind.to_ascii_lowercase().as_str(),
+            "sg13_hv_nmos" | "sg13_hv_pmos"
+        )
+}
+
+/// Canonical model name of a MOS polarity and oxide flavor on a PDK.
+#[must_use]
+pub fn mos_model_of(pdk: &str, pmos: bool, hv: bool) -> &'static str {
+    match (pdk, pmos, hv) {
+        ("ihp-sg13g2", false, true) => "sg13_hv_nmos",
+        ("ihp-sg13g2", true, true) => "sg13_hv_pmos",
+        _ => mos_model(pdk, pmos),
+    }
+}
+
+/// Rejects a thick-oxide gate length below the 3.3 V minimum (`Gat.a3` / `Gat.a4`).
+fn check_hv_length(kind: &str, pmos: bool, hv: bool, l: i64) -> EditResult<()> {
+    let min = if pmos {
+        hv_rules::PMOS_MIN_L
+    } else {
+        hv_rules::NMOS_MIN_L
+    };
+    if hv && l < min {
+        return Err(gen_err(
+            kind,
+            format!("l = {l} nm below the {min} nm thick-oxide minimum"),
+        ));
+    }
+    Ok(())
+}
+
+/// Canonical (thin-oxide) model name of a MOS polarity on a PDK.
 #[must_use]
 pub fn mos_model(pdk: &str, pmos: bool) -> &'static str {
     match (pdk, pmos) {
@@ -663,6 +761,8 @@ pub fn mos_model(pdk: &str, pmos: bool) -> &'static str {
 ///
 /// Parameters: `w` (total width, um), `l` (um), `nf`/`ng` (fingers), `m` (multiplier, extra
 /// fingers in the same row), `dummies` (poly stripes per side, 0..=2), `tap` (body tap row).
+/// Any RF option (`dual_gate`, `top_metal`, `rows`, `cols`, `guard_ring`) selects the
+/// opt-in [`crate::mos_rf`] generator instead.
 ///
 /// # Errors
 /// Out-of-range parameters.
@@ -672,6 +772,9 @@ pub fn generate_mos(
     pmos: bool,
     params: &BTreeMap<String, String>,
 ) -> EditResult<GeneratedCell> {
+    if crate::mos_rf::wants_rf(params) {
+        return crate::mos_rf::generate(rc, kind, pmos, params);
+    }
     let p = P::new(kind, params);
     let w = p
         .len_nm(&["w"])?
@@ -689,6 +792,8 @@ pub fn generate_mos(
             format!("w = {w} nm not divisible by nf = {nf}"),
         ));
     }
+    let hv = mos_is_hv(rc.pdk, kind);
+    check_hv_length(kind, pmos, hv, l)?;
     let wf = w / nf;
     let spec = RowSpec {
         pmos,
@@ -704,6 +809,7 @@ pub fn generate_mos(
         dummies,
         tap,
         bulk: "B".into(),
+        hv,
     };
     let mut b = Builder::new();
     build_row(rc, &spec, &mut b, kind)?;
@@ -714,7 +820,7 @@ pub fn generate_mos(
     norm.insert("m".into(), m.to_string());
     norm.insert("dummies".into(), dummies.to_string());
     norm.insert("tap".into(), u8::from(tap).to_string());
-    norm.insert("model".into(), mos_model(rc.pdk, pmos).into());
+    norm.insert("model".into(), mos_model_of(rc.pdk, pmos, hv).into());
     b.finish(rc.pdk, kind, norm)
 }
 
@@ -804,6 +910,8 @@ pub fn generate_matched(
     } else {
         return Err(gen_err(kind, "matched devices must share one bulk net"));
     };
+    let hv = mos_is_hv(rc.pdk, device);
+    check_hv_length(kind, pmos, hv, lf.unwrap_or(0))?;
     let spec = RowSpec {
         pmos,
         w: wf.unwrap_or(0),
@@ -813,12 +921,13 @@ pub fn generate_matched(
         dummies: p.int(&["dummies", "dummy"], 1, 0, 4)? as usize,
         tap: p.flag("tap", true),
         bulk: bulk_net,
+        hv,
     };
     let mut b = Builder::new();
     build_row(rc, &spec, &mut b, kind)?;
     let mut norm = params.clone();
     norm.remove("pdk");
-    norm.insert("model".into(), mos_model(rc.pdk, pmos).into());
+    norm.insert("model".into(), mos_model_of(rc.pdk, pmos, hv).into());
     b.finish(rc.pdk, kind, norm)
 }
 

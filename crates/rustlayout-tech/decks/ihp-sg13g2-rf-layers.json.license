@@ -1,0 +1,6 @@
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: 2026 RustEDA contributors
+
+RustLayout-owned layer overlay for IHP SG13G2 (ThickGateOx, noFill datatype 23, IND). Unlike the
+vendored RustDRC decks in this directory it is not synchronized with RustDRC: it only names drawing
+layers that the RustDRC deck does not define, and carries no rules.

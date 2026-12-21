@@ -90,6 +90,7 @@ pub fn pin_markers(
             dbu_per_micron: f64::from(doc.dbu_per_um),
             heatmap: None,
             markers,
+            frames: Vec::new(),
         },
         check.pins,
     )

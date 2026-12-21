@@ -6,6 +6,7 @@
 #![deny(unsafe_code)]
 
 mod edit_cmd;
+mod em_cmd;
 mod sdl_cmd;
 
 use std::collections::{BTreeMap, HashSet};
@@ -479,6 +480,12 @@ enum Command {
         /// Validate and report without writing.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// RustLayout <-> RustEMS bridge (`rustems` runs as a subprocess): `em export-ports`,
+    /// `em solve`, `em overlay`, `em export-coupled-gds`, `em export-jacobian`.
+    Em {
+        #[command(subcommand)]
+        action: em_cmd::EmAction,
     },
     /// Schematic-driven layout: `sdl sync` (Generate All From Source / non-destructive ECO).
     Sdl {
@@ -2282,6 +2289,13 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 quiet,
             };
             return Ok(edit_cmd::run_new(out, &file, &top, pdk, dbu_per_um, force));
+        }
+        Command::Em { action } => {
+            let out = edit_cmd::Output {
+                json: global_json,
+                quiet,
+            };
+            return Ok(em_cmd::run(out, action));
         }
         Command::Edit {
             file,

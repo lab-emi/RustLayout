@@ -244,6 +244,8 @@ pub struct WorkbenchState {
     pub edit_path_points: Vec<PointI64>,
     /// Press origin of an in-progress `Move` / `Stretch` drag (world DBU).
     pub edit_drag_start: Option<PointI64>,
+    /// EM (RustEMS) dock state: run settings, background job, last result.
+    pub em: crate::em::EmPanel,
 }
 
 /// Default bus for `Focus Schematic` when no focus file is watched: `$RUSTLAYOUT_SCHEM_FOCUS`,
@@ -388,6 +390,7 @@ impl WorkbenchState {
             eco_banner: None,
             edit_path_points: Vec::new(),
             edit_drag_start: None,
+            em: crate::em::EmPanel::default(),
         };
 
         if let Some(ref p) = cfg.file {

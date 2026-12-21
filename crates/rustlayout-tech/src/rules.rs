@@ -3,12 +3,13 @@
 
 //! PDK technology rules: RustDRC deck values joined with the RustRCX process stack.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rustrcx_profile::presets::builtin_stack;
 use rustrcx_profile::stack::{ConductorKind, Corner, GdsLayerPair, PdkKind, ProcessStack};
 
-use crate::deck::{Check, Deck};
+use crate::deck::{Check, Deck, LayerExpr};
 
 /// Embedded IHP SG13G2 deck (byte copy of `RustDRC/fixtures/pdk/ihp-sg13g2-drc-deck.json`).
 pub const IHP_DECK: &str = include_str!("../decks/ihp-sg13g2-drc-deck.json");
@@ -16,6 +17,104 @@ pub const IHP_DECK: &str = include_str!("../decks/ihp-sg13g2-drc-deck.json");
 pub const SKY130_DECK: &str = include_str!("../decks/sky130A-drc-deck.json");
 /// Embedded GF180MCU D deck (byte copy of `RustDRC/fixtures/pdk/gf180mcuD-drc-deck.json`).
 pub const GF180_DECK: &str = include_str!("../decks/gf180mcuD-drc-deck.json");
+/// RustLayout-owned IHP SG13G2 layer overlay: ThickGateOx (`thick_gate_ox`, 44/0), per-layer
+/// fill exclusion (`<layer>_nofill`, datatype 23), dummy fill (`<layer>_filler`, datatype 22),
+/// `nometfiller`, the inductor layers (`ind`,
+/// `ind_pin`, `ind_text`) and the RF construction layers (`passiv`, `dfpad`,
+/// `text`, `trans`, `emwind`, `emwihv`, `activ_mask`, `polyres`, `salblock`, `res_mark`). Not
+/// part of the RustDRC deck, so the vendored deck stays byte-identical.
+pub const IHP_RF_LAYERS: &str = include_str!("../decks/ihp-sg13g2-rf-layers.json");
+
+/// Schema of a layer overlay.
+pub const LAYER_OVERLAY_SCHEMA: &str = "rustlayout.layer-overlay.v1";
+
+/// Named drawing layers merged into a deck without adding rules.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct LayerOverlay {
+    /// Schema (always [`LAYER_OVERLAY_SCHEMA`]).
+    pub schema: String,
+    /// PDK id.
+    pub pdk: String,
+    /// Free-text provenance.
+    #[serde(default)]
+    pub description: String,
+    /// Raw layers (`LayerExpr::Gds` only).
+    pub layers: BTreeMap<String, LayerExpr>,
+}
+
+impl LayerOverlay {
+    /// Parses and validates overlay JSON.
+    ///
+    /// # Errors
+    /// Malformed JSON, a wrong schema, or a non-raw layer.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let o: Self =
+            serde_json::from_str(text).map_err(|e| format!("invalid layer overlay: {e}"))?;
+        if o.schema != LAYER_OVERLAY_SCHEMA {
+            return Err(format!(
+                "unsupported layer overlay schema '{}' (expected '{LAYER_OVERLAY_SCHEMA}')",
+                o.schema
+            ));
+        }
+        if let Some((name, _)) = o
+            .layers
+            .iter()
+            .find(|(_, e)| !matches!(e, LayerExpr::Gds { .. }))
+        {
+            return Err(format!(
+                "layer overlay entry '{name}' must be a raw GDS layer"
+            ));
+        }
+        Ok(o)
+    }
+
+    /// Merges the overlay into `deck`: a name the deck already defines must name the same raw
+    /// layer (the deck may adopt an overlay layer later), and no overlay pair may shadow a
+    /// differently named deck layer.
+    ///
+    /// # Errors
+    /// Conflicting definitions.
+    pub fn merge_into(&self, deck: &mut Deck) -> Result<(), String> {
+        for (name, expr) in &self.layers {
+            let LayerExpr::Gds {
+                gds_layer,
+                gds_datatype,
+            } = expr
+            else {
+                continue;
+            };
+            let pair = (*gds_layer, *gds_datatype);
+            match deck.layers.get(name) {
+                Some(existing) if existing == expr => continue,
+                Some(_) => {
+                    return Err(format!(
+                        "layer overlay '{name}' conflicts with the {} deck definition",
+                        deck.pdk
+                    ));
+                }
+                None => {}
+            }
+            if let Some(other) = deck.name_of(pair) {
+                return Err(format!(
+                    "layer overlay '{name}' {pair:?} is already deck layer '{other}'"
+                ));
+            }
+            deck.layers.insert(name.clone(), expr.clone());
+        }
+        Ok(())
+    }
+}
+
+/// The built-in layer overlay of a PDK, if any.
+///
+/// # Errors
+/// An invalid embedded overlay.
+pub fn builtin_overlay(kind: PdkKind) -> Result<Option<LayerOverlay>, String> {
+    match kind {
+        PdkKind::IhpSg13g2 => LayerOverlay::from_json(IHP_RF_LAYERS).map(Some),
+        PdkKind::Sky130A | PdkKind::Gf180McuD => Ok(None),
+    }
+}
 
 /// Canonical PDK id (`ihp-sg13g2`, `sky130A`, `gf180mcuD`) of an alias.
 #[must_use]
@@ -131,7 +230,10 @@ impl TechRules {
         Self::from_deck(kind, Deck::from_json(&text)?)
     }
 
-    fn from_deck(kind: PdkKind, deck: Deck) -> Result<Self, String> {
+    fn from_deck(kind: PdkKind, mut deck: Deck) -> Result<Self, String> {
+        if let Some(overlay) = builtin_overlay(kind)? {
+            overlay.merge_into(&mut deck)?;
+        }
         let stack = builtin_stack(kind, Corner::Nom);
         let mut metals = Vec::new();
         let mut cond_name: Vec<Option<String>> = vec![None; stack.conductors.len()];
@@ -303,6 +405,25 @@ impl TechRules {
         v.div_euclid(g) * g + if v.rem_euclid(g) == 0 { 0 } else { g }
     }
 
+    /// Fill-exclusion (`noFill`) pair of a raw deck layer (`active`, `poly`, `m1`, ... `tm2`),
+    /// when the PDK defines one.
+    #[must_use]
+    pub fn nofill(&self, layer: &str) -> Option<Gds> {
+        self.deck.gds(&format!("{layer}_nofill"))
+    }
+
+    /// Dummy-fill (`filler`) pair of a raw deck layer, when the PDK defines one.
+    #[must_use]
+    pub fn filler(&self, layer: &str) -> Option<Gds> {
+        self.deck.gds(&format!("{layer}_filler"))
+    }
+
+    /// Thick gate oxide (3.3 V MOS) marker pair, when the PDK defines one.
+    #[must_use]
+    pub fn thick_gate_ox(&self) -> Option<Gds> {
+        self.deck.gds("thick_gate_ox")
+    }
+
     /// Label pair of the conductor drawn on `gds`.
     #[must_use]
     pub fn label_of(&self, gds: Gds) -> Option<Gds> {
@@ -335,6 +456,86 @@ mod tests {
         assert_eq!(t.enc("active", "cont"), (70, 70));
         assert_eq!(t.enc("poly", "cont"), (70, 70));
         assert!(t.max_rule_halo_nm >= 1640);
+        // RustLayout-owned overlay: layers only, no rules.
+        assert_eq!(t.thick_gate_ox(), Some((44, 0)));
+        for (layer, gds) in [
+            ("active", 1),
+            ("poly", 5),
+            ("m1", 8),
+            ("m2", 10),
+            ("m3", 30),
+            ("m4", 50),
+            ("m5", 67),
+            ("tm1", 126),
+            ("tm2", 134),
+        ] {
+            assert_eq!(t.nofill(layer), Some((gds, 23)), "{layer}");
+            assert_eq!(t.filler(layer), Some((gds, 22)), "{layer}");
+        }
+        assert_eq!(t.gds("ind"), (27, 0));
+        assert_eq!(t.gds("ind_pin"), (27, 2));
+        assert_eq!(t.gds("ind_text"), (27, 25));
+        for (name, gds) in [
+            ("nometfiller", (160, 0)),
+            ("passiv", (9, 0)),
+            ("dfpad", (41, 0)),
+            ("text", (63, 0)),
+            ("trans", (26, 0)),
+            ("emwind", (33, 0)),
+            ("emwihv", (156, 0)),
+            ("activ_mask", (1, 20)),
+            ("polyres", (128, 0)),
+            ("salblock", (28, 0)),
+            ("res_mark", (24, 0)),
+        ] {
+            assert_eq!(t.gds(name), gds, "{name}");
+        }
+        // MIM / Vmim are stack conductor / cut layers: never deck names (the MIM generator
+        // keys its cut geometry on that).
+        assert_eq!(t.deck.name_of((36, 0)), None);
+        assert_eq!(t.deck.name_of((129, 0)), None);
+        let plain = Deck::from_json(IHP_DECK).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            plain.rules, t.deck.rules,
+            "the overlay must not add or change rules"
+        );
+        assert_eq!(t.deck.name_of((8, 0)), Some("m1"));
+    }
+
+    #[test]
+    fn overlay_conflicts_fail_closed() {
+        let overlay = LayerOverlay::from_json(IHP_RF_LAYERS).unwrap_or_else(|e| panic!("{e}"));
+        let mut deck = Deck::from_json(IHP_DECK).unwrap_or_else(|e| panic!("{e}"));
+        // Idempotent: merging twice is a no-op.
+        overlay
+            .merge_into(&mut deck)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let once = deck.clone();
+        overlay
+            .merge_into(&mut deck)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(deck, once);
+        // A deck that redefines an overlay name differently is rejected.
+        let mut clash = Deck::from_json(IHP_DECK).unwrap_or_else(|e| panic!("{e}"));
+        clash.layers.insert(
+            "thick_gate_ox".into(),
+            LayerExpr::Gds {
+                gds_layer: 44,
+                gds_datatype: 1,
+            },
+        );
+        assert!(overlay.merge_into(&mut clash).is_err());
+        // An overlay pair already owned by a differently named deck layer is rejected.
+        let mut shadow = Deck::from_json(IHP_DECK).unwrap_or_else(|e| panic!("{e}"));
+        shadow.layers.insert(
+            "tgo".into(),
+            LayerExpr::Gds {
+                gds_layer: 44,
+                gds_datatype: 0,
+            },
+        );
+        assert!(overlay.merge_into(&mut shadow).is_err());
+        assert!(LayerOverlay::from_json("{\"schema\":\"x\",\"pdk\":\"p\",\"layers\":{}}").is_err());
     }
 
     #[test]

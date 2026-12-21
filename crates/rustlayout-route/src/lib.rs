@@ -18,10 +18,13 @@
 //! - **Differential pairs** (`RouteOptions::pair`) are routed as mirror images about the pair's
 //!   axis when legal; **shielding** (`RouteOptions::shield`) adds same-layer shield wires of the
 //!   shield net on both adjacent tracks and ties them into that net's routing tree.
+//! - [`rf`]: RF routing geometry (45-degree / mitered bends, 45-degree tapers, symmetric and
+//!   length-matched differential pairs with exact arc lengths, lambda/20 via fences).
 //! - [`Connectivity`] doubles as the open/short checker used by SDL (flylines, ECO proofs).
 
 #![deny(unsafe_code)]
 
+pub mod rf;
 mod search;
 mod world;
 

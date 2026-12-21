@@ -2553,6 +2553,7 @@ dependencies = [
  "rustlayout-db",
  "rustlayout-edit",
  "rustlayout-gds",
+ "rustlayout-pcell",
  "rustlayout-render",
  "rustlayout-sdl",
  "rustlayout-style",
@@ -2678,6 +2679,7 @@ dependencies = [
  "rustlayout-core",
  "rustlayout-edit",
  "rustlayout-tech",
+ "serde",
  "serde_json",
  "sha2",
 ]

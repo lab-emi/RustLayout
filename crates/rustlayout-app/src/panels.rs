@@ -41,6 +41,8 @@ pub enum DockTab {
     Inspector,
     /// Interactive `RustRCX` parasitic extraction & coupling hotspot explorer.
     Parasitics,
+    /// EM (`RustEMS`) regions, ports, asynchronous solves, and current-density frames.
+    Em,
     /// Bird's-eye top-cell thumbnail navigator.
     Minimap,
 }
@@ -53,8 +55,11 @@ pub fn default_dock_state() -> DockState<DockTab> {
     let [center, left] = surface.split_left(NodeIndex::root(), 0.19, vec![DockTab::Hierarchy]);
     let [_hier, _mini] = surface.split_below(left, 0.70, vec![DockTab::Minimap]);
     let [_center, right] = surface.split_right(center, 0.77, vec![DockTab::Layers]);
-    let [_layers, _insp] =
-        surface.split_below(right, 0.60, vec![DockTab::Inspector, DockTab::Parasitics]);
+    let [_layers, _insp] = surface.split_below(
+        right,
+        0.60,
+        vec![DockTab::Inspector, DockTab::Parasitics, DockTab::Em],
+    );
     dock
 }
 
@@ -101,6 +106,11 @@ pub fn draw_workbench_ui(
     bridge: &mut ViewportBridge,
 ) {
     handle_global_shortcuts(ui, state, bridge);
+    // Background EM job: poll every frame (the EM tab may be hidden) and keep repainting.
+    if state.em_poll() || state.em.is_running() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
 
     // Top desktop Menu Bar (`File | Edit | View | Layers | Tools | Diff | Window | Help`)
     egui::Panel::top("rustlayout-menubar")
@@ -356,6 +366,11 @@ fn draw_edit_toolbar(ui: &mut Ui, state: &mut WorkbenchState) {
             "Click to select, drag to move (V)",
         ),
         (ActiveTool::Stretch, "Stretch", "Drag the nearest edge (T)"),
+        (
+            ActiveTool::AddEmPort,
+            "EM Port",
+            "Click a conductor edge to add a snapped EM port",
+        ),
     ] {
         if ui
             .selectable_label(state.tool == tool, label)
@@ -627,6 +642,7 @@ impl TabViewer for WorkbenchTabViewer<'_> {
             DockTab::Hierarchy => "Cell Hierarchy".into(),
             DockTab::Inspector => "Inspector".into(),
             DockTab::Parasitics => "Parasitics".into(),
+            DockTab::Em => "EM".into(),
             DockTab::Minimap => "Minimap".into(),
         }
     }
@@ -642,6 +658,7 @@ impl TabViewer for WorkbenchTabViewer<'_> {
             DockTab::Hierarchy => draw_hierarchy_tab(ui, self.state),
             DockTab::Inspector => draw_inspector_tab(ui, self.state),
             DockTab::Parasitics => draw_parasitics_tab(ui, self.state),
+            DockTab::Em => crate::em::draw_em_tab(ui, self.state),
             DockTab::Minimap => draw_minimap_tab(ui, self.state, self.bridge),
         }
     }
@@ -830,6 +847,9 @@ fn draw_viewport_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewp
                 ActiveTool::DrawPath => state.edit_path_click(wpt),
                 ActiveTool::Move | ActiveTool::Stretch => {
                     state.edit_select_at(wpt, additive);
+                }
+                ActiveTool::AddEmPort => {
+                    state.em_add_port_at(wpt);
                 }
                 ActiveTool::ZoomBox | ActiveTool::DrawRect | ActiveTool::PlacePin => {}
             }

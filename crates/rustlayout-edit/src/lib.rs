@@ -15,9 +15,11 @@
 #![deny(unsafe_code)]
 
 pub mod apply;
+mod apply_em;
 mod apply_ext;
 pub mod canonical;
 pub mod compile;
+pub mod em;
 pub mod error;
 pub mod import;
 pub mod io;
@@ -29,6 +31,10 @@ pub mod session;
 
 pub use canonical::{RevisionCache, derive_uid, sha256_tagged};
 pub use compile::{CompileStats, IncrementalCompiler, compile_cell_layers};
+pub use em::{
+    EM_PORT_SCHEMA, EmFillPolicy, EmPort, EmPortKind, EmRegion, EmRegionGeometry, EmSolverTier,
+    EmTerminal, RUSTEMS_PORTS_SCHEMA, em_port_doc_json, rustems_ports_json, validate_cell_em,
+};
 pub use error::{EditError, EditResult, ErrorCode};
 pub use io::{
     OpenLayoutError, RLAYOUT_EXTENSION, is_rlayout_path, open_layout_db, open_parsed_layout,

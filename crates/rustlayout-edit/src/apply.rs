@@ -52,6 +52,13 @@ pub(crate) fn apply_batch(
     for (idx, op) in batch.ops.iter().enumerate() {
         apply_op(&mut out, idx, op, base_rev, ctx).map_err(|e| e.at_op(idx))?;
     }
+    // Cross-record EM references (`region_id`, `pair_port`) are checked once per batch so a
+    // differential pair (or a region rename) can be built across several ops.
+    for name in &out.touched {
+        if let Some(cell) = out.doc.cell(name) {
+            crate::em::validate_cell_em(name, cell)?;
+        }
+    }
     Ok(out)
 }
 
@@ -710,6 +717,14 @@ pub(crate) fn apply_op(
         | LayoutOp::RouteNet { .. }
         | LayoutOp::AddViaStack { .. } => {
             crate::apply_ext::apply_ext_op(out, idx, op, base_rev, ctx)?;
+        }
+        LayoutOp::AddEmRegion { .. }
+        | LayoutOp::UpdateEmRegion { .. }
+        | LayoutOp::DeleteEmRegion { .. }
+        | LayoutOp::AddEmPort { .. }
+        | LayoutOp::UpdateEmPort { .. }
+        | LayoutOp::DeleteEmPort { .. } => {
+            crate::apply_em::apply_em_op(out, op)?;
         }
         LayoutOp::SetContract { contract } => {
             if let Some(c) = contract {

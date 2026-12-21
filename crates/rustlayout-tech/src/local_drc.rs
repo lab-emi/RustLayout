@@ -284,6 +284,7 @@ pub fn check_local_drc(
             dbu_per_micron: f64::from(rules.dbu_per_um),
             heatmap: None,
             markers,
+            frames: Vec::new(),
         },
         window,
         shapes: flat.len(),

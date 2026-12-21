@@ -33,6 +33,8 @@ pub enum ActiveTool {
     Move,
     /// `.rlayout` editing: drag the nearest edge of a rectangle / pin / polygon (`T`).
     Stretch,
+    /// `.rlayout` editing: click a conductor edge to add a snapped EM port (EM dock).
+    AddEmPort,
 }
 
 impl ActiveTool {
@@ -41,7 +43,12 @@ impl ActiveTool {
     pub const fn is_edit_tool(self) -> bool {
         matches!(
             self,
-            Self::DrawRect | Self::DrawPath | Self::PlacePin | Self::Move | Self::Stretch
+            Self::DrawRect
+                | Self::DrawPath
+                | Self::PlacePin
+                | Self::Move
+                | Self::Stretch
+                | Self::AddEmPort
         )
     }
 }

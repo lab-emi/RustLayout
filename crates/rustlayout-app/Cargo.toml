@@ -18,6 +18,7 @@ rustlayout-core.workspace = true
 rustlayout-gds.workspace = true
 rustlayout-db.workspace = true
 rustlayout-edit.workspace = true
+rustlayout-pcell.workspace = true
 rustlayout-sdl.workspace = true
 rustlayout-style.workspace = true
 rustlayout-render.workspace = true

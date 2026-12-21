@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::em::{EmPort, EmRegion};
 use crate::error::{EditError, EditResult, ErrorCode};
 use crate::model::{
     ArraySpec, Constraint, ContractMeta, PathEndType, PcellRef, PinDirection, PinUse, RecordKind,
@@ -627,6 +628,57 @@ pub enum LayoutOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attach: Option<TermRef>,
     },
+    /// Appends an EM extraction region to a cell (unique `id`).
+    AddEmRegion {
+        /// Cell.
+        cell: String,
+        /// Region definition.
+        region: EmRegion,
+    },
+    /// Replaces the EM region `id` (a new `region.id` renames it and re-targets its ports).
+    UpdateEmRegion {
+        /// Cell.
+        cell: String,
+        /// Current region id.
+        id: String,
+        /// New definition.
+        region: EmRegion,
+    },
+    /// Deletes the EM region `id`. Ports referencing it make the op fail unless `cascade`
+    /// deletes them too.
+    DeleteEmRegion {
+        /// Cell.
+        cell: String,
+        /// Region id.
+        id: String,
+        /// Also delete the region's ports.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cascade: bool,
+    },
+    /// Appends an EM port to a cell (unique `name`, existing `region_id`).
+    AddEmPort {
+        /// Cell.
+        cell: String,
+        /// Port definition.
+        port: EmPort,
+    },
+    /// Replaces the EM port `name` in place (a new `port.name` renames it and re-targets
+    /// `pair_port` references).
+    UpdateEmPort {
+        /// Cell.
+        cell: String,
+        /// Current port name.
+        name: String,
+        /// New definition.
+        port: EmPort,
+    },
+    /// Deletes the EM port `name` (clearing `pair_port` references to it).
+    DeleteEmPort {
+        /// Cell.
+        cell: String,
+        /// Port name.
+        name: String,
+    },
 }
 
 const fn one_u16() -> u16 {
@@ -669,6 +721,12 @@ impl LayoutOp {
             Self::AddRoute { .. } => "add_route",
             Self::RouteNet { .. } => "route_net",
             Self::AddViaStack { .. } => "add_via_stack",
+            Self::AddEmRegion { .. } => "add_em_region",
+            Self::UpdateEmRegion { .. } => "update_em_region",
+            Self::DeleteEmRegion { .. } => "delete_em_region",
+            Self::AddEmPort { .. } => "add_em_port",
+            Self::UpdateEmPort { .. } => "update_em_port",
+            Self::DeleteEmPort { .. } => "delete_em_port",
         }
     }
 }

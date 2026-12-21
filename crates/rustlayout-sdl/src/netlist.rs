@@ -24,6 +24,10 @@ pub enum DevKind {
     Bjt,
     /// Diode.
     Diode,
+    /// RF passive / layout-only primitive: spiral inductor, transformer, transmission line,
+    /// coupler, power divider, pad, or patterned ground shield (no compact SPICE device; the
+    /// layout is the model, characterized by EM).
+    Rf,
     /// Subcircuit instance.
     Inst,
 }
@@ -81,11 +85,71 @@ fn strip_comment(line: &str) -> &str {
     &l[..cut]
 }
 
+/// RF primitive model families (`inductor2`, `xfmr_planar`, `cpw`, `coupler_90`, `bondpad`,
+/// ...). A family member without a generator is still classified so binding fails closed with
+/// its exact name instead of being mistaken for an undefined subcircuit.
+const RF_FAMILIES: [&str; 12] = [
+    "inductor",
+    "ind2",
+    "ind3",
+    "xfmr",
+    "cpw",
+    "gcpw",
+    "msline",
+    "coupler",
+    "wilkinson",
+    "pad_gsg",
+    "bondpad",
+    "pgs",
+];
+
+/// Whether `model` names an RF primitive family (case-insensitive).
+#[must_use]
+pub fn is_rf_model(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    RF_FAMILIES.iter().any(|f| m.starts_with(f))
+}
+
+/// Signal pins of an RF primitive in SPICE node order; its ground / substrate terminals
+/// (`GND`, `GND2`, ..., `BN`, `SUB`) share one trailing node when the layout draws them.
+#[must_use]
+pub fn rf_signal_pins(model: &str) -> &'static [&'static str] {
+    let m = model.to_ascii_lowercase();
+    if m.starts_with("inductor3") || m == "ind3" {
+        &["P1", "P2", "CT"]
+    } else if m.starts_with("inductor") || m == "ind2" {
+        &["P1", "P2"]
+    } else if m.starts_with("xfmr") {
+        &["P1", "P2", "CT_P", "P3", "P4", "CT_S"]
+    } else if m.starts_with("bondpad") {
+        &["PAD"]
+    } else if m.starts_with("pad_gsg") {
+        &["G1", "S", "G2"]
+    } else if m.starts_with("wilkinson") {
+        &["P1", "P2", "P3"]
+    } else if m.starts_with("pgs") {
+        &[]
+    } else {
+        &["P1", "P2", "P3", "P4"]
+    }
+}
+
+/// Whether a PCell terminal is a ground / substrate return (one shared SPICE node).
+#[must_use]
+pub fn is_ground_pin(name: &str) -> bool {
+    name.starts_with("GND") || name == "BN" || name == "SUB"
+}
+
 fn model_kind(model: &str) -> DevKind {
     let m = model.to_ascii_lowercase();
     if m.contains("nmos") || m.contains("pmos") || m.contains("nfet") || m.contains("pfet") {
         DevKind::Mos
-    } else if m.starts_with("cap") || m.contains("_cap") || m.contains("mim") {
+    } else if m.starts_with("cap")
+        || m.contains("_cap")
+        || m.contains("mim")
+        || m.contains("varicap")
+        || m.contains("varactor")
+    {
         DevKind::Cap
     } else if m.starts_with('r')
         && (m.contains("res") || m.starts_with("rh") || m.starts_with("rp") || m.starts_with("rs"))
@@ -97,6 +161,8 @@ fn model_kind(model: &str) -> DevKind {
         DevKind::Bjt
     } else if m.starts_with('d') && m.contains("ant") || m.starts_with("diode") {
         DevKind::Diode
+    } else if is_rf_model(&m) {
+        DevKind::Rf
     } else {
         DevKind::Inst
     }
@@ -504,21 +570,31 @@ pub fn parse_rschem(text: &str) -> Result<Netlist, String> {
         {
             let a = pick(&["P", "PLUS", "1", "A"]).unwrap_or_default();
             let b = pick(&["N", "MINUS", "2", "B"]).unwrap_or_default();
-            let model = if model_kind(&base) == DevKind::Res {
-                base.clone()
-            } else {
+            // Generic symbols are ideal elements; PDK symbols keep their device model so the
+            // binder dispatches (or rejects) exactly that device.
+            let model = if matches!(lb.as_str(), "res" | "resistor" | "r") {
                 String::new()
+            } else {
+                base.clone()
             };
             (DevKind::Res, model, vec![a, b])
+        } else if model_kind(&base) == DevKind::Cap && lb.contains("varicap") {
+            // MOS varactor: `G1 W G2 [BN]` (IHP `sg13_hv_svaricap`).
+            let mut n: Vec<String> = ["G1", "W", "G2"]
+                .iter()
+                .map(|t| pins.get(*t).cloned().unwrap_or_default())
+                .collect();
+            n.extend(pins.get("BN").cloned());
+            (DevKind::Cap, base.clone(), n)
         } else if matches!(lb.as_str(), "cap" | "capacitor" | "c")
             || model_kind(&base) == DevKind::Cap
         {
             let a = pick(&["P", "PLUS", "1", "A"]).unwrap_or_default();
             let b = pick(&["N", "MINUS", "2", "B"]).unwrap_or_default();
-            let model = if lb.starts_with("cap_") {
-                base.clone()
-            } else {
+            let model = if matches!(lb.as_str(), "cap" | "capacitor" | "c") {
                 String::new()
+            } else {
+                base.clone()
             };
             (DevKind::Cap, model, vec![a, b])
         } else if model_kind(&base) == DevKind::Bjt {
@@ -527,6 +603,36 @@ pub fn parse_rschem(text: &str) -> Result<Netlist, String> {
                 .map(|t| pins.get(*t).cloned().unwrap_or_default())
                 .collect();
             (DevKind::Bjt, base.clone(), n)
+        } else if model_kind(&base) == DevKind::Rf {
+            // Signal pins in SPICE order (symbol aliases `P` / `N`, `CTP` / `CTS`), then the
+            // ground return (`GND` / `BN`) when the symbol has one. A pad's `SUB` pin is not
+            // netlisted (single-terminal PDK card) unless the layout draws its ring (`sub=1`).
+            let alias = |t: &str| -> &[&str] {
+                match t {
+                    "P1" => &["P1", "P", "PLUS"],
+                    "P2" => &["P2", "N", "MINUS"],
+                    "CT_P" => &["CT_P", "CTP"],
+                    "CT_S" => &["CT_S", "CTS"],
+                    _ => &[],
+                }
+            };
+            let mut n: Vec<String> = rf_signal_pins(&base)
+                .iter()
+                .filter_map(|t| {
+                    pins.get(*t)
+                        .cloned()
+                        .or_else(|| alias(t).iter().find_map(|a| pins.get(*a).cloned()))
+                })
+                .collect();
+            let sub_ring = params
+                .get("sub")
+                .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+            n.extend(if sub_ring {
+                pick(&["GND", "BN", "SUB"])
+            } else {
+                pick(&["GND", "BN"])
+            });
+            (DevKind::Rf, base.clone(), n)
         } else {
             // Sources, grounds, and other non-layout symbols.
             continue;

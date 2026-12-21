@@ -743,6 +743,11 @@ impl WorkbenchState {
         self.finish_edit(label, result)
     }
 
+    /// Dispatches `ops` as one undoable batch on the open editor (EM dock edits).
+    pub(crate) fn with_editor_ops(&mut self, label: &str, ops: Vec<LayoutOp>) -> bool {
+        self.with_editor(label, |ed| ed.dispatch(ops).map(Some))
+    }
+
     /// `DrawRect` gesture (rubber band `a -> b`).
     pub fn edit_draw_rect(&mut self, a: PointI64, b: PointI64) -> bool {
         self.with_editor("Draw rect", |ed| ed.draw_rect(a, b).map(Some))

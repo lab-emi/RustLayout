@@ -15,12 +15,21 @@
 #![deny(unsafe_code)]
 
 pub mod builder;
+pub mod em;
+pub mod em_run;
 pub mod hbt;
+pub mod hbt_rf;
+pub mod jacobian;
 pub mod mos;
+pub mod mos_rf;
 pub mod params;
 pub mod passive;
 pub mod probe;
 pub mod recipe;
+pub mod rf;
+pub mod rf_passive;
+pub mod rf_tline;
+pub mod varactor;
 pub mod via;
 
 use std::collections::BTreeMap;
@@ -60,11 +69,29 @@ pub fn kinds(pdk: &str) -> Vec<&'static str> {
         Some("ihp-sg13g2") => vec![
             "sg13_lv_nmos",
             "sg13_lv_pmos",
+            "sg13_hv_nmos",
+            "sg13_hv_pmos",
             "rhigh",
             "rppd",
             "rsil",
             "cap_cmim",
             "npn13G2",
+            "npn13G2l",
+            "npn13G2v",
+            "sg13_hv_svaricap",
+            "inductor2",
+            "inductor3",
+            "xfmr_planar",
+            "xfmr_stacked",
+            "cap_rfcmim",
+            "bondpad",
+            "pad_gsg",
+            "pgs",
+            "cpw",
+            "gcpw",
+            "msline",
+            "coupler_90",
+            "wilkinson",
         ],
         Some("sky130A") => vec![
             "sky130_fd_pr__nfet_01v8",
@@ -94,11 +121,24 @@ impl DeviceProvider for PcellProvider {
     }
 }
 
-/// Generates `kind` on `pdk` (pure function).
+/// Generates `kind` on `pdk` (pure function). RF passive masters additionally carry their
+/// default [`rustlayout_edit::EmRegion`] and hint-derived [`rustlayout_edit::EmPort`]s
+/// ([`em::attach_em`]); every other master is unchanged.
 ///
 /// # Errors
 /// Unknown kind / PDK or invalid parameters.
 pub fn generate(
+    pdk: &str,
+    kind: &str,
+    params: &BTreeMap<String, String>,
+) -> EditResult<GeneratedCell> {
+    let mut g = generate_geometry(pdk, kind, params)?;
+    let meta_kind = g.cell.generator.as_ref().map(|m| m.kind.clone());
+    em::attach_em(pdk, meta_kind.as_deref().unwrap_or(kind), &mut g);
+    Ok(g)
+}
+
+fn generate_geometry(
     pdk: &str,
     kind: &str,
     params: &BTreeMap<String, String>,
@@ -112,7 +152,25 @@ pub fn generate(
         "via_stack" => via::via_stack(rc, params),
         "guard_ring" => via::guard_ring(rc, params),
         "cap_mom" => passive::mom(rc, params),
-        "npn13G2" | "npn13g2" if rc.pdk == "ihp-sg13g2" => hbt::npn13g2(rc, params),
+        "npn13G2" | "npn13g2" if rc.pdk == "ihp-sg13g2" => {
+            if hbt_rf::wants_rf(params) {
+                hbt_rf::npn_rf(rc, kind, params)
+            } else {
+                hbt::npn13g2(rc, params)
+            }
+        }
+        "npn13G2l" | "npn13g2l" | "npn13G2v" | "npn13g2v" => hbt_rf::npn_rf(rc, kind, params),
+        "sg13_hv_svaricap" | "svaricap" => varactor::svaricap(rc, params),
+        "inductor2" | "ind2" => rf_passive::inductor2(rc, params),
+        "inductor3" | "ind3" => rf_passive::inductor3(rc, params),
+        "xfmr_planar" | "xfmr_stacked" => rf_passive::xfmr(rc, kind, params),
+        "cap_rfcmim" | "rfcmim" => rf_passive::cap_rfcmim(rc, params),
+        "bondpad" => rf_passive::bondpad(rc, params),
+        "pad_gsg" => rf_passive::pad_gsg(rc, params),
+        "pgs" => rf_passive::pgs(rc, params),
+        "cpw" | "gcpw" | "msline" => rf_tline::tline(rc, kind, params),
+        "coupler_90" => rf_tline::coupler_90(rc, params),
+        "wilkinson" => rf_tline::wilkinson(rc, params),
         _ => {
             if let Some(model) = passive::res_model(rc.pdk, kind) {
                 return passive::resistor(rc, kind, model, params);

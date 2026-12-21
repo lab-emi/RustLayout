@@ -88,7 +88,7 @@ pub fn toggle_dock_tab(dock_state: &mut DockState<DockTab>, tab: DockTab) {
             DockTab::Hierarchy | DockTab::Minimap => {
                 surface.split_left(vp_node, 0.20, vec![tab]);
             }
-            DockTab::Layers | DockTab::Inspector | DockTab::Parasitics => {
+            DockTab::Layers | DockTab::Inspector | DockTab::Parasitics | DockTab::Em => {
                 surface.split_right(vp_node, 0.78, vec![tab]);
             }
             DockTab::Viewport => {}
@@ -588,6 +588,7 @@ fn draw_tools_menu(ui: &mut Ui, state: &mut WorkbenchState) {
                 (ActiveTool::PlacePin, "Place Pin", "N"),
                 (ActiveTool::Move, "Move", "V"),
                 (ActiveTool::Stretch, "Stretch Edge", "T"),
+                (ActiveTool::AddEmPort, "Add EM Port", "EM dock"),
             ] {
                 let text = format!("{label}  ({key})");
                 if ui.radio(state.tool == tool, text).clicked() {
@@ -671,6 +672,7 @@ fn draw_window_menu(ui: &mut Ui, state: &mut WorkbenchState, dock_state: &mut Do
             (DockTab::Layers, "Layers"),
             (DockTab::Inspector, "Inspector"),
             (DockTab::Parasitics, "Parasitics (RustRCX)"),
+            (DockTab::Em, "EM (RustEMS)"),
             (DockTab::Minimap, "Minimap"),
         ] {
             let mut shown = dock_state.find_tab(&tab).is_some();

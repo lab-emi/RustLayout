@@ -603,7 +603,7 @@ fn name_route_ops(cell: &str, ops: &mut [LayoutOp]) {
     name_route_ops_in(None, cell, ops);
 }
 
-/// [`name_route_ops`] skipping every uid already used in `doc`'s `cell` (ECO routes added to
+/// Assigns deterministic route uids like `name_route_ops`, skipping every uid already used in `doc`'s `cell` (ECO routes added to
 /// a routed layout continue the per-net sequence instead of colliding).
 pub fn name_route_ops_in(doc: Option<&LayoutDoc>, cell: &str, ops: &mut [LayoutOp]) {
     let used: BTreeSet<String> = doc

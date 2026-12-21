@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::em::{EmPort, EmRegion};
 use crate::error::{EditError, EditResult, ErrorCode};
 
 /// Document schema identifier.
@@ -82,6 +83,12 @@ pub struct CellDoc {
     /// Generator provenance when the cell is a content-addressed parametric (PCell) master.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generator: Option<GeneratorMeta>,
+    /// EM extraction regions (`rusteda.em-port.v1`), in definition order. Metadata only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub em_regions: Vec<EmRegion>,
+    /// EM ports (`rusteda.em-port.v1`), in port order. Metadata only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub em_ports: Vec<EmPort>,
 }
 
 /// Named device terminal: the exact contact landing rectangle a route attaches to.
@@ -599,6 +606,32 @@ impl CellDoc {
         self.constraints.sort_by(|a, b| a.uid.cmp(&b.uid));
     }
 
+    /// Whether two cells are equal ignoring their EM regions / ports (user-editable metadata
+    /// that never changes generated geometry).
+    #[must_use]
+    pub fn eq_ignoring_em(&self, other: &Self) -> bool {
+        self.shapes == other.shapes
+            && self.pins == other.pins
+            && self.texts == other.texts
+            && self.instances == other.instances
+            && self.constraints == other.constraints
+            && self.origin == other.origin
+            && self.terminals == other.terminals
+            && self.generator == other.generator
+    }
+
+    /// EM region by id.
+    #[must_use]
+    pub fn em_region(&self, id: &str) -> Option<&EmRegion> {
+        self.em_regions.iter().find(|r| r.id == id)
+    }
+
+    /// EM port by name.
+    #[must_use]
+    pub fn em_port(&self, name: &str) -> Option<&EmPort> {
+        self.em_ports.iter().find(|p| p.name == name)
+    }
+
     /// Names of directly referenced master cells.
     #[must_use]
     pub fn masters(&self) -> BTreeSet<&str> {
@@ -898,6 +931,7 @@ impl LayoutDoc {
                 check_coord(t.pos[0], &t.uid)?;
                 check_coord(t.pos[1], &t.uid)?;
             }
+            crate::em::validate_cell_em(name, cell)?;
             for inst in &cell.instances {
                 if !self.cells.contains_key(&inst.cell) {
                     return Err(EditError::new(

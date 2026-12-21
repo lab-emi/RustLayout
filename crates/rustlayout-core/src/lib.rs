@@ -1,4 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 //! Core DBU-exact geometry, transform, camera, layer, and error types for RustLayout.
+
+#![deny(unsafe_code)]
 
 pub mod camera;
 pub mod error;
@@ -14,8 +19,8 @@ pub use error::{LayoutError, Result};
 pub use layer::LayerKey;
 pub use limits::ResourceLimits;
 pub use overlay::{
-    Heatmap, HeatmapTile, LayoutOverlay, MarkerSeverity, OverlayKind, OverlayLimits, OverlayMarker,
-    OverlaySchema, thermal_rgba,
+    Heatmap, HeatmapTile, LayoutOverlay, MarkerSeverity, OverlayFrame, OverlayKind, OverlayLimits,
+    OverlayMarker, OverlaySchema, thermal_rgba,
 };
 pub use rect::{PointI32, PointI64, RectI32, RectI64};
 pub use transform::{Affine2D, Linear2D, TransformD4};

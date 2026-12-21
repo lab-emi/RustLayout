@@ -13,13 +13,12 @@ repository.workspace = true
 description = "Clean-room, pure-function, content-addressed parametric cells (IHP SG13G2, SKY130A, GF180MCU D) with named terminals"
 
 [dependencies]
+rustlayout-core.workspace = true
 rustlayout-edit.workspace = true
 rustlayout-tech.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-
-[dev-dependencies]
-rustlayout-core.workspace = true
 
 [lints]
 workspace = true

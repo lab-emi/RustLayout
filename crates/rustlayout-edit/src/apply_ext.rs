@@ -65,7 +65,10 @@ fn ensure_master(
     cell.sort_records();
     cell.terminals.sort_by(|a, b| a.name.cmp(&b.name));
     if let Some(existing) = out.doc.cells.get(&name) {
-        if **existing == cell {
+        // EM regions / ports are user-editable metadata on top of the generated geometry: an
+        // existing master whose only difference is its EM annotation (edited ports, or a master
+        // stored before EM ports were attached) is reused as-is.
+        if existing.eq_ignoring_em(&cell) {
             return Ok(name);
         }
         return Err(EditError::new(

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 RustEDA contributors
+
 //! RustLayout visual overlays on the layout's integer DBU grid.
 
 use std::fmt;
@@ -151,9 +154,122 @@ pub struct LayoutOverlay {
     pub heatmap: Option<Heatmap>,
     /// Spatial markers in paint order.
     pub markers: Vec<OverlayMarker>,
+    /// Optional per-frequency / per-layer frames (`RustEMS overlay --freqs-ghz --per-layer`).
+    /// Absent in single-frame documents, which therefore round-trip unchanged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<OverlayFrame>,
+}
+
+/// One frequency (and optionally one conductor layer) of a multi-frame EM overlay.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OverlayFrame {
+    /// Analysis frequency in GHz.
+    pub freq_ghz: f64,
+    /// Conductor layer name (`TopMetal2`, ...); `None` for the all-layer frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    /// Frame scalar field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heatmap: Option<Heatmap>,
+    /// Frame markers in paint order.
+    pub markers: Vec<OverlayMarker>,
+}
+
+impl OverlayFrame {
+    /// Whether this frame is at `freq_ghz` (relative tolerance `1e-6`, `None` matches any).
+    #[must_use]
+    pub fn at_freq(&self, freq_ghz: Option<f64>) -> bool {
+        freq_ghz.is_none_or(|f| (self.freq_ghz - f).abs() <= 1.0e-6 * f.abs().max(1.0))
+    }
+
+    /// Whether this frame is the `layer` frame (case-insensitive; `None` selects the
+    /// all-layer frame).
+    #[must_use]
+    pub fn on_layer(&self, layer: Option<&str>) -> bool {
+        match (layer, self.layer.as_deref()) {
+            (None, None) => true,
+            (Some(want), Some(have)) => want.eq_ignore_ascii_case(have),
+            _ => false,
+        }
+    }
 }
 
 impl LayoutOverlay {
+    /// Total heatmap tiles of the document and all frames.
+    #[must_use]
+    pub fn tile_count(&self) -> usize {
+        self.heatmap.as_ref().map_or(0, |h| h.tiles.len())
+            + self
+                .frames
+                .iter()
+                .map(|f| f.heatmap.as_ref().map_or(0, |h| h.tiles.len()))
+                .sum::<usize>()
+    }
+
+    /// Total markers of the document and all frames.
+    #[must_use]
+    pub fn marker_count(&self) -> usize {
+        self.markers.len() + self.frames.iter().map(|f| f.markers.len()).sum::<usize>()
+    }
+
+    /// Distinct frame frequencies in document order.
+    #[must_use]
+    pub fn frame_freqs(&self) -> Vec<f64> {
+        let mut out: Vec<f64> = Vec::new();
+        for f in &self.frames {
+            if !out.iter().any(|g| (g - f.freq_ghz).abs() <= 1.0e-9) {
+                out.push(f.freq_ghz);
+            }
+        }
+        out
+    }
+
+    /// Distinct per-layer frame names in document order.
+    #[must_use]
+    pub fn frame_layers(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for f in &self.frames {
+            if let Some(l) = &f.layer
+                && !out.contains(l)
+            {
+                out.push(l.clone());
+            }
+        }
+        out
+    }
+
+    /// Single-frame overlay of the frame at `freq_ghz` on `layer` (`None` layer = the
+    /// all-layer frame; `None` frequency = the first frame on `layer`). With neither selector
+    /// the document itself is returned. `None` when no frame matches (fail-closed).
+    #[must_use]
+    pub fn select_frame(&self, freq_ghz: Option<f64>, layer: Option<&str>) -> Option<Self> {
+        if freq_ghz.is_none() && layer.is_none() {
+            return Some(Self {
+                frames: Vec::new(),
+                ..self.clone()
+            });
+        }
+        let frame = self
+            .frames
+            .iter()
+            .find(|f| f.at_freq(freq_ghz) && f.on_layer(layer))?;
+        let suffix = match &frame.layer {
+            Some(l) => format!(" @ {} GHz [{l}]", frame.freq_ghz),
+            None => format!(" @ {} GHz", frame.freq_ghz),
+        };
+        // `RustEMS` titles end in the primary frequency (`... @ 14.00 GHz`): replace it.
+        let stem = self.title.split(" @ ").next().unwrap_or(&self.title);
+        Some(Self {
+            schema: self.schema,
+            kind: self.kind,
+            title: format!("{stem}{suffix}"),
+            dbu_per_micron: self.dbu_per_micron,
+            heatmap: frame.heatmap.clone(),
+            markers: frame.markers.clone(),
+            frames: Vec::new(),
+        })
+    }
+
     /// Loads and validates an overlay from a JSON file.
     ///
     /// # Errors
@@ -173,8 +289,8 @@ impl LayoutOverlay {
             .map(|path| {
                 let (overlay, bytes) = Self::load_counted(path.as_ref(), &remaining)?;
                 remaining.max_bytes -= bytes;
-                remaining.max_tiles -= overlay.heatmap.as_ref().map_or(0, |h| h.tiles.len());
-                remaining.max_markers -= overlay.markers.len();
+                remaining.max_tiles -= overlay.tile_count();
+                remaining.max_markers -= overlay.marker_count();
                 Ok(overlay)
             })
             .collect()
@@ -212,16 +328,30 @@ impl LayoutOverlay {
         let input: OverlayJson<'_> = object_from_json(bytes)?;
         let heatmap = input
             .heatmap
-            .map(|raw| -> Result<_> {
-                let heatmap: HeatmapJson<'_> = object_from_json(raw.get().as_bytes())?;
-                Ok(Heatmap {
-                    unit: heatmap.unit,
-                    min_value: heatmap.min_value,
-                    max_value: heatmap.max_value,
-                    tiles: bounded_array(heatmap.tiles, "overlay.max_tiles", limits.max_tiles)?,
-                })
-            })
+            .map(|raw| parse_heatmap(raw, limits))
             .transpose()?;
+        let frames = match input.frames {
+            Some(raw) => {
+                let raws: Vec<FrameJson<'_>> =
+                    bounded_array(raw, "overlay.max_frames", MAX_FRAMES)?;
+                raws.into_iter()
+                    .map(|f| -> Result<OverlayFrame> {
+                        Ok(OverlayFrame {
+                            freq_ghz: f.freq_ghz,
+                            layer: f.layer,
+                            heatmap: f.heatmap.map(|h| parse_heatmap(h, limits)).transpose()?,
+                            markers: match f.markers {
+                                Some(m) => {
+                                    bounded_array(m, "overlay.max_markers", limits.max_markers)?
+                                }
+                                None => Vec::new(),
+                            },
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            }
+            None => Vec::new(),
+        };
         let overlay = Self {
             schema: input.schema,
             kind: input.kind,
@@ -232,6 +362,7 @@ impl LayoutOverlay {
                 Some(markers) => bounded_array(markers, "overlay.max_markers", limits.max_markers)?,
                 None => Vec::new(),
             },
+            frames,
         };
         overlay.validate(limits)?;
         Ok(overlay)
@@ -248,39 +379,33 @@ impl LayoutOverlay {
                 "dbu_per_micron must be finite and positive".to_owned(),
             ));
         }
-        if let Some(heatmap) = &self.heatmap {
-            ResourceLimits::check_u64(
-                "overlay.max_tiles",
-                heatmap.tiles.len() as u64,
-                limits.max_tiles as u64,
-            )?;
-            if !heatmap.min_value.is_finite()
-                || !heatmap.max_value.is_finite()
-                || heatmap.min_value > heatmap.max_value
-            {
-                return Err(LayoutError::Overlay(
-                    "heatmap min_value and max_value must be finite and ordered".to_owned(),
-                ));
-            }
-            for (i, tile) in heatmap.tiles.iter().enumerate() {
-                if !valid_bbox(tile.bbox_dbu) || !tile.value.is_finite() {
-                    return Err(LayoutError::Overlay(format!(
-                        "heatmap.tiles[{i}] must have ordered bounds and a finite value"
-                    )));
-                }
-            }
-        }
+        ResourceLimits::check_u64(
+            "overlay.max_tiles",
+            self.tile_count() as u64,
+            limits.max_tiles as u64,
+        )?;
         ResourceLimits::check_u64(
             "overlay.max_markers",
-            self.markers.len() as u64,
+            self.marker_count() as u64,
             limits.max_markers as u64,
         )?;
-        for (i, marker) in self.markers.iter().enumerate() {
-            if !valid_bbox(marker.bbox_dbu) || marker.value.is_some_and(|v| !v.is_finite()) {
+        ResourceLimits::check_u64(
+            "overlay.max_frames",
+            self.frames.len() as u64,
+            MAX_FRAMES as u64,
+        )?;
+        validate_layer_data("", self.heatmap.as_ref(), &self.markers)?;
+        for (i, frame) in self.frames.iter().enumerate() {
+            if !frame.freq_ghz.is_finite() || frame.freq_ghz < 0.0 {
                 return Err(LayoutError::Overlay(format!(
-                    "markers[{i}] must have ordered bounds and a finite value when present"
+                    "frames[{i}].freq_ghz must be finite and non-negative"
                 )));
             }
+            validate_layer_data(
+                &format!("frames[{i}]."),
+                frame.heatmap.as_ref(),
+                &frame.markers,
+            )?;
         }
         Ok(())
     }
@@ -304,6 +429,51 @@ impl LayoutOverlay {
     }
 }
 
+/// Maximum frames of one overlay document.
+const MAX_FRAMES: usize = 4096;
+
+fn validate_layer_data(
+    at: &str,
+    heatmap: Option<&Heatmap>,
+    markers: &[OverlayMarker],
+) -> Result<()> {
+    if let Some(heatmap) = heatmap {
+        if !heatmap.min_value.is_finite()
+            || !heatmap.max_value.is_finite()
+            || heatmap.min_value > heatmap.max_value
+        {
+            return Err(LayoutError::Overlay(format!(
+                "{at}heatmap min_value and max_value must be finite and ordered"
+            )));
+        }
+        for (i, tile) in heatmap.tiles.iter().enumerate() {
+            if !valid_bbox(tile.bbox_dbu) || !tile.value.is_finite() {
+                return Err(LayoutError::Overlay(format!(
+                    "{at}heatmap.tiles[{i}] must have ordered bounds and a finite value"
+                )));
+            }
+        }
+    }
+    for (i, marker) in markers.iter().enumerate() {
+        if !valid_bbox(marker.bbox_dbu) || marker.value.is_some_and(|v| !v.is_finite()) {
+            return Err(LayoutError::Overlay(format!(
+                "{at}markers[{i}] must have ordered bounds and a finite value when present"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_heatmap(raw: &RawValue, limits: &OverlayLimits) -> Result<Heatmap> {
+    let heatmap: HeatmapJson<'_> = object_from_json(raw.get().as_bytes())?;
+    Ok(Heatmap {
+        unit: heatmap.unit,
+        min_value: heatmap.min_value,
+        max_value: heatmap.max_value,
+        tiles: bounded_array(heatmap.tiles, "overlay.max_tiles", limits.max_tiles)?,
+    })
+}
+
 fn valid_bbox([x0, y0, x1, y1]: [i64; 4]) -> bool {
     x0 <= x1 && y0 <= y1
 }
@@ -315,6 +485,19 @@ struct OverlayJson<'a> {
     kind: OverlayKind,
     title: String,
     dbu_per_micron: f64,
+    #[serde(borrow)]
+    heatmap: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present_array")]
+    markers: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "present_array")]
+    frames: Option<&'a RawValue>,
+}
+
+#[derive(Deserialize)]
+struct FrameJson<'a> {
+    freq_ghz: f64,
+    #[serde(default)]
+    layer: Option<String>,
     #[serde(borrow)]
     heatmap: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "present_array")]

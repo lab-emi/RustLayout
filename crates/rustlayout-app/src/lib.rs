@@ -11,10 +11,13 @@
 //!   bookmarks, view history, command palette, and real-time GPU Visual XOR Diff.
 //! - Interactive `.rlayout` editing ([`LayoutEditor`]): every gesture dispatches the same
 //!   `rustlayout.edit.v1` batches as `rustlayout edit --ops`, with 512-step undo / redo.
+//! - EM dock ([`em`]): EM regions / ports, snap-to-edge port tool, asynchronous cancellable
+//!   `rustems` runs (subprocess), figures of merit, and multi-frame current-density overlays.
 
 #![deny(unsafe_code)]
 
 pub mod edit;
+pub mod em;
 pub mod focus;
 pub mod hierarchy;
 pub mod loader;
@@ -27,6 +30,7 @@ pub mod theme;
 pub mod tools;
 
 pub use edit::{LayoutEditor, snap_to_grid};
+pub use em::{EmJobOutcome, EmPanel, EmRunResult, draw_em_tab, nearest_conductor_edge};
 pub use focus::{
     FOCUS_ORIGIN_RUSTLAYOUT, FOCUS_SCHEMA_V1, FocusHint, FocusMessage, FocusPayload,
     FocusResolution, FocusSession, FocusTarget, FocusTargetKind, FocusVerdict,

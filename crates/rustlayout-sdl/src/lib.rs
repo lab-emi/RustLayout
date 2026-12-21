@@ -5,7 +5,7 @@
 //!
 //! - [`netlist`]: SPICE / CDL subcircuits and `.rschem` v1/v2 sheets -> one connectivity model
 //!   keyed by stable uids (schematic uid, else hierarchical reference designator).
-//! - [`bind`]: PDK device binding to RustLayout PCells and the layout-bound LVS netlist with
+//! - [`mod@bind`]: PDK device binding to RustLayout PCells and the layout-bound LVS netlist with
 //!   R / C value checks.
 //! - [`place`]: Generate All From Source (track-aligned shelf placement), the ECO staging
 //!   gutter, and matching-group proposals (`common_centroid` / `interdigitate`).
