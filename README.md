@@ -15,7 +15,9 @@ Layout inspection, implemented in Rust. Explore GDSII and OASIS, edit layouts an
 
 ## Scope
 
-Six canonical fixtures rendered on two backends produced twelve comparisons. The image test allowed one pixel of tolerance. The lowest raw intersection over union was 0.75389. An XOR on the exported integer geometry answers a separate question.
+<!-- facts:RustLayout -->
+The rendering test used 6 fixtures on 2 backends for 12 comparisons with a one-pixel tolerance. The lowest raw intersection over union was 0.75389. Compare the exported integer geometry separately.
+<!-- /facts:RustLayout -->
 
 Check mask geometry separately from image rendering. Rendering tests allow a one-pixel tolerance.
 
