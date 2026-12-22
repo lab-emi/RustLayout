@@ -40,15 +40,28 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             mesa-vulkan-drivers \
+            vulkan-tools \
             libvulkan1 \
             libx11-dev \
             libxcb1-dev \
             libxkbcommon-dev \
             libwayland-dev
 
+      - name: Locate and probe the installed Mesa software driver
+        run: |
+          set -euo pipefail
+          driver=$(dpkg-query -L mesa-vulkan-drivers | grep -E '/icd[.]d/lvp_icd([.][^/]+)?[.]json$')
+          test -f "$driver"
+          export VK_DRIVER_FILES="$driver" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          vulkaninfo --summary
+          echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: RustLayout
 
       - name: Verify rustfmt
@@ -60,8 +73,7 @@ jobs:
       - name: Run full workspace test suite (including headless GPU Lavapipe parity tests)
         env:
           WGPU_BACKEND: vulkan
-          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-        run: cargo test --workspace
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Verify rustdoc builds cleanly
         env:
