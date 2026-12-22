@@ -26,7 +26,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: lab-emi/RustRCX
-          ref: 721d6652970908186ca5882a9bb994353588b82c
+          ref: ed0777aa3a08bb3bba2474f50570bc15271ef685
           path: RustRCX
           persist-credentials: false
 

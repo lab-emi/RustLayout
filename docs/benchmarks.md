@@ -59,7 +59,7 @@ Scripted full-die pan + continuous logarithmic zoom down to 100 nm + rapid layer
 
 ## 5. Visual Pixel Parity, Format Parity &amp; Real-Time GPU XOR Diff
 
-- **KLayout Visual Pixel Parity (`benchmarks/verify_phase3_render.py`)**: All 6 canonical fixtures (`01`–`06`) pass for BOTH GPU and CPU renderers (`12/12` checks) with **`interior_diff_gt1px = 0`** and **`boundary_1px_iou = 1.00000`** (`06_extreme_100mm_zoom` achieves `raw_iou = 1.00000` on GPU at `(100_000_000, 100_000_000)` DBU).
+- **KLayout rendering comparison** (`benchmarks/verify_phase3_render.py`). Six canonical fixtures rendered on two backends produced twelve comparisons. The image test allowed one pixel of tolerance. The lowest raw intersection over union was 0.75389. An XOR on the exported integer geometry answers a separate question.
 - **Multi-Format Parity (`benchmarks/verify_phase6_formats_and_xor.py`)**: 100% geometric parity across all 11 layouts (`7` canonical fixtures + `combined` + `SKY130A`, `IHP SG13G2`, `GF180MCU D`) for `.oas` and `.gds.gz`.
 - **Real-Time Retina GPU Visual XOR Diff**: **`9.00 ms` P50 (`111.1 FPS`)** / `19.31 ms` P95 at `3024×1964` on `soc_100mb.gds`, accurately isolating an injected 1-DBU perturbation (`1,430` diff pixels).
 

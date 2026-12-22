@@ -1,0 +1,9 @@
+RustLayout
+Copyright 2026 RustEDA contributors
+
+RustLayout project code is licensed under the Apache License, Version 2.0.
+
+GUI builds use epaint_default_fonts. Retain the Hack, Google Noto Emoji,
+Canonical Ubuntu and John Slegers icon notices under third-party/epaint_default_fonts.
+
+See THIRD_PARTY_NOTICES.md for sources, credits and distribution limits.

@@ -1,6 +1,6 @@
 # RustLayout Architecture
 
-RustLayout is a clean-room, 100% pure-Rust (`edition = "2024"`, `rust-version = "1.100"`, `unsafe_code = "deny"` at workspace root) IC layout viewing and verification engine designed for gigabyte-scale GDSII, `.gds.gz`, and SEMI P39 OASIS databases.
+RustLayout is a Rust (`edition = "2024"`, `rust-version = "1.100"`, `unsafe_code = "deny"` at workspace root) IC layout viewing and verification engine designed for gigabyte-scale GDSII, `.gds.gz`, and SEMI P39 OASIS databases.
 
 ## 1. Crate Dependency Graph
 
@@ -28,8 +28,8 @@ rustlayout-benchgen       (Deterministic canonical, hostile-fuzz, and multi-GB s
   - **Phase 0 (Streaming Scan & Intra-Cell Chunking)**: Files `< 32 MiB` use zero-copy read-only `mmap`; files `>= 32 MiB` on Unix stream sequentially through a 4 MiB buffer to locate cell boundaries and split giant flat cells (`> 16 MiB`, e.g., 2 GB dummy metal fill) into `~8 MiB` `ENDEL`-aligned chunks so all CPU cores stay saturated.
   - **Phase 1 (Rayon Parallel Decode)**: Worker threads read chunks via Unix `pread` (`FileExt::read_exact_at`, preventing the raw multi-GB GDS file from inflating process RSS), run a 64-byte canonical rectangle fast-path directly into compact `RectI32` (16 B/rect), preserve `AREF`s strictly unexpanded, and merge one layer at a time to keep peak RAM at **0.57×–0.61× file size** on multi-GB layouts.
   - **Hierarchy & Safety**: Iterative 3-color DFS rejects cyclic `SREF`/`AREF` graphs cleanly, enforces `ResourceLimits` (`max_file_bytes`, `max_cells`, `max_hierarchy_depth`, `max_vertices_per_shape`), and propagates exact `RectI64` bounding boxes bottom-up in O(1) per `AREF`.
-- **`.gds.gz`**: Detected automatically by gzip magic `0x1F 0x8B` and decompressed with pure-Rust `flate2` (`rust_backend` / `miniz_oxide`) bounded by `ResourceLimits::max_file_bytes`.
-- **SEMI P39 OASIS (`.oas`)**: Detected automatically by `%SEMI-OASIS\r\n`. Top-level `CBLOCK` (record 34) compressed spans are extracted and inflated in parallel with `rayon` + pure-Rust RFC1951 raw deflate. Regular placement repetitions (`types 1, 2, 3, 8, 9`) map directly into native unexpanded `ArefRecord`s.
+- **`.gds.gz`**: Detected automatically by gzip magic `0x1F 0x8B` and decompressed with Rust `flate2` (`rust_backend` / `miniz_oxide`) bounded by `ResourceLimits::max_file_bytes`.
+- **SEMI P39 OASIS (`.oas`)**: Detected automatically by `%SEMI-OASIS\r\n`. Top-level `CBLOCK` (record 34) compressed spans are extracted and inflated in parallel with `rayon` + Rust RFC1951 raw deflate. Regular placement repetitions (`types 1, 2, 3, 8, 9`) map directly into native unexpanded `ArefRecord`s.
 
 ## 3. Spatial Database, Hilbert 4-Wide BVH & `.rlay` Cache (`rustlayout-db`)
 
@@ -47,7 +47,7 @@ rustlayout-benchgen       (Deterministic canonical, hostile-fuzz, and multi-GB s
   - In WGSL, local `i32` coordinates are subtracted from `local_pivot` in integer arithmetic and split into `(hi16, lo16)` signed 16-bit pairs before multiplying by the 2×2 transform matrix — eliminating `f32` mantissa loss even at 100 nm zoom on a 100 mm wafer.
 - **Vertex-Pulled & Instanced Draw Paths**:
   - `RECT_MASK_WGSL`: pulls `RectI32` directly from `16 B/rect` storage slabs, supports multi-`SREF` instance batches and native unexpanded `AREF` `(col, row)` stride evaluation directly on GPU, and renders crisp analytical 1px borders.
-  - `POLY_MASK_WGSL` & `EDGE_MASK_WGSL`: renders lazily triangulated `1,024`-polygon chunks (clean-room earcut with convex fast-path and keyhole-safe fallback) plus 1px outline edge quads.
+  - `POLY_MASK_WGSL` & `EDGE_MASK_WGSL`: renders lazily triangulated `1,024`-polygon chunks (earcut with convex fast-path and keyhole-safe fallback) plus 1px outline edge quads.
   - `HLOD_MASK_WGSL`: draws coverage-calibrated density quads for sub-pixel BVH nodes, collapsed leaf cells, sub-pixel `AREF`s, and zero-fault deferred chunks while streaming.
   - `CULL_COMPUTE_WGSL`: runnable WGSL compute frustum + size culler producing indirect draw arguments.
 - **Bounded VRAM & Mask Caching**:

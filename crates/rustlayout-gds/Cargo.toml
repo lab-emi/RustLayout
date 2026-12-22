@@ -10,7 +10,7 @@ license.workspace = true
 publish.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Clean-room, zero-copy mmap two-phase parallel GDSII stream parser"
+description = "Rust, zero-copy mmap two-phase parallel GDSII stream parser"
 
 [dependencies]
 flate2.workspace = true

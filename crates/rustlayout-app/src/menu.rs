@@ -936,7 +936,7 @@ pub fn draw_about_modal(ctx: &egui::Context, state: &mut WorkbenchState) {
                     .color(SF_COPPER),
             );
             ui.label(
-                RichText::new("Pure-Rust, GPU-Accelerated GB-Scale IC Layout Viewer").color(
+                RichText::new("GPU-Accelerated GB-Scale IC Layout Viewer").color(
                     if state.dark_theme {
                         SF_PAPER
                     } else {

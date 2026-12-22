@@ -47,7 +47,7 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum DeviceArg {
-    /// Pure-Rust CPU execution (default across the RustEDA suite).
+    /// Use the CPU.
     Cpu,
     /// Require GPU acceleration (wgpu Metal/Vulkan).
     Gpu,
@@ -105,7 +105,7 @@ impl From<PresetArg> for PdkPreset {
 #[command(
     name = "rustlayout",
     version,
-    about = "Pure-Rust, GPU-accelerated GB-scale GDSII/OASIS IC layout viewer & toolkit",
+    about = "GPU-accelerated GB-scale GDSII/OASIS IC layout viewer & toolkit",
     after_help = "\
 Examples:
   rustlayout info chip.gds --format json
