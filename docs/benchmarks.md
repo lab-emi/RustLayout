@@ -1,67 +1,76 @@
 # RustLayout Benchmark Report
 
-All figures in this report are recorded directly from reproducible quiet-host runs on this machine and committed in [docs/benchmarks/receipt.json](benchmarks/receipt.json).
+All figures in this report are recorded directly from reproducible same-host runs on this Apple M6 machine (2026-12-22) and committed in [docs/benchmarks/receipt.json](benchmarks/receipt.json).
 
-## Environment
+## Environment &amp; Fair-Comparison Method
 
-- **Host**: Apple M6 (`arm64`, 12 logical cores, 32.0 GiB unified RAM), `Darwin 27.2.0`
+- **Host**: Apple M6 (`arm64`, 12 logical cores, 32.0 GiB unified RAM), `Darwin 27.3.0`
 - **GPU Backend**: Apple M6 (`Metal` via `wgpu 30.0.2`)
-- **Compiler**: `rustc 1.100.0` (`--release`, thin LTO, `codegen-units = 1`)
-- **Black-Box Oracle**: `KLayout 0.30.13` (`klayout -b`)
-- **Methodology**: Paired alternating blocks (`RustLayout` / `KLayout`) via `benchmarks/run_campaign.py` (3 blocks for layouts `≤ 2 GiB`, 1 block for `5 GiB`); peak process RSS measured externally via `/usr/bin/time -l`.
+- **Compiler**: `rustc 1.100.0 (0ef1bc386 2026-11-09)` (`--release`, thin LTO, `codegen-units = 1`)
+- **Black-Box Oracle**: `KLayout 0.30.13` (`klayout -b`, read-only layout, single file load per run, 12 drawing threads)
+- **Methodology**: One untimed warm-up plus 3 alternating timed blocks (`RustLayout` / `KLayout`) via `benchmarks/run_campaign.py` on warm page cache; peak process RSS measured externally via `/usr/bin/time -l`. KLayout's standalone startup overhead (`0.55 s`, `339.1 MiB` RSS) is measured separately so 4K render speedups are reported both including and excluding KLayout startup.
 
-## 1. Cold Parse Speed & Peak Memory vs. KLayout 0.30.13
+## 1. Parse Speed &amp; Peak Memory vs. KLayout 0.30.13 (`CPU, 0% GPU`)
+
+*Note:* KLayout's GDSII reader is single-threaded while `RustLayout`'s two-phase `pread` parser uses all cores.
 
 | Layout | Size | Cells | RustLayout Parse | KLayout Load | Speedup | RustLayout RSS | KLayout RSS | RSS / File |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `sky130_fd_sc_hd` (SKY130A) | 4.00 MiB | 446 | **2.23 ms** | 7.26 ms | **3.26×** | **24.0 MiB** | 348.3 MiB | — |
-| `ihp_sg13g2_stdcell` (IHP SG13G2) | 0.60 MiB | 84 | **0.43 ms** | 1.22 ms | **2.85×** | **10.4 MiB** | 342.8 MiB | — |
-| `gf180mcu_fd_sc_mcu7t5v0` (GF180MCU) | 1.38 MiB | 229 | **1.10 ms** | 2.46 ms | **2.24×** | **15.3 MiB** | 343.9 MiB | — |
-| `rustroad_combined` | < 0.01 MiB | 5 | **0.12 ms** | 0.17 ms | **1.42×** | **8.6 MiB** | 342.0 MiB | — |
-| `soc_100mb` (hierarchical SoC) | 100 MiB | 35 | **17.49 ms** | 104.30 ms | **5.96×** | **167.4 MiB** | 385.7 MiB | 1.67× |
-| `curvilinear_500mb` (32-vtx curves) | 512 MiB | 1 | **148.83 ms** | 1,888.86 ms | **12.69×** | 1,248.8 MiB | 901.6 MiB | 2.44× |
-| `hier_sram_1gb` (SRAM AREFs + 200k SREFs) | 1.0 GiB | 71 | **143.26 ms** | 1,137.39 ms | **7.94×** | **604.5 MiB** | 933.8 MiB | **0.59×** |
-| `flat_fill_2gb` (33.55M fill rects) | 2.0 GiB | 1 | **276.25 ms** | 2,438.02 ms | **8.83×** | **1,247.9 MiB** | 1,558.5 MiB | **0.61×** |
-| `mega_5gb` (5 GiB mixed reticle) | 5.0 GiB | 34 | **1,414.19 ms** | 6,523.98 ms | **4.61×** | **2,497.0 MiB** | 3,580.9 MiB | **0.49×** |
+| `sky130_fd_sc_hd` (SKY130A) | 4.00 MiB | 446 | **2.37 ms** | 6.94 ms | **2.93×** | **22.4 MiB** | 343.2 MiB | — |
+| `ihp_sg13g2_stdcell` (IHP SG13G2) | 0.60 MiB | 84 | **0.41 ms** | 1.15 ms | **2.83×** | **8.9 MiB** | 339.5 MiB | — |
+| `gf180mcu_fd_sc_mcu7t5v0` (GF180MCU) | 1.38 MiB | 229 | **0.95 ms** | 2.43 ms | **2.55×** | **13.6 MiB** | 340.6 MiB | — |
+| `rustroad_combined` | < 0.01 MiB | 5 | **0.11 ms** | 0.15 ms | **1.34×** | **7.2 MiB** | 338.9 MiB | — |
+| `soc_100mb` (hierarchical SoC) | 100 MiB | 35 | **18.23 ms** | 97.55 ms | **5.35×** | **164.9 MiB** | 373.4 MiB | 1.65× |
+| `curvilinear_500mb` (32-vtx curves) | 512 MiB | 1 | **149.47 ms** | 1,786.20 ms | **11.95×** | 1,242.0 MiB | **896.1 MiB** | 2.43× |
+| `hier_sram_1gb` (SRAM AREFs + 200k SREFs) | 1.0 GiB | 71 | **138.37 ms** | 1,001.11 ms | **7.24×** | **607.2 MiB** | 927.5 MiB | **0.59×** |
+| `flat_fill_2gb` (33.55M fill rects) | 2.0 GiB | 1 | **278.27 ms** | 2,171.33 ms | **7.80×** | **1,247.5 MiB** | 1,555.1 MiB | **0.61×** |
+| `mega_5gb` (5 GiB mixed reticle) | 5.0 GiB | 34 | **725.54 ms** | 5,600.20 ms | **7.72×** | **2,893.1 MiB** | 3,607.4 MiB | **0.57×** |
 
-## 2. Cold Hilbert 4-Wide BVH + HLOD Indexing & Zero-Copy `.rlay` Warm Cache
+## 2. Cold Hilbert 4-Wide BVH + HLOD Indexing &amp; Zero-Copy `.rlay` Warm Cache (`CPU, 0% GPU`)
 
 | Layout | GDS Size | `.rlay` Size | Cold Load + Index | Index Peak RSS | Warm `.rlay` Open | Full-Die HLOD Query |
 | --- | --- | --- | --- | --- | --- | --- |
-| `soc_100mb` | 100 MiB | 28.5 MiB | **51.96 ms** | 201.8 MiB | **2.352 ms** | 0.701 ms (47k items) |
-| `hier_sram_1gb` | 1.0 GiB | 277.8 MiB | **378.93 ms** | 965.5 MiB (`0.94×`) | **0.705 ms** | 3.240 ms (233k items) |
-| `flat_fill_2gb` | 2.0 GiB | 554.7 MiB | **962.23 ms** | 1,864.7 MiB (`0.91×`) | **0.048 ms** | **0.279 ms** (25.5k items) |
-| `mega_5gb` | 5.0 GiB | 1,386.8 MiB | **2,452.11 ms** | 3,395.4 MiB (`0.66×`) | **0.184 ms** | **0.002 ms** (7 items) |
+| `soc_100mb` | 100 MiB | 28.5 MiB | **43.37 ms** | 193.3 MiB | **2.162 ms** | 0.635 ms (47.3k items) |
+| `hier_sram_1gb` | 1.0 GiB | 277.8 MiB | **290.46 ms** | 961.4 MiB (`0.94×`) | **0.816 ms** | 3.531 ms (232.5k items) |
+| `flat_fill_2gb` | 2.0 GiB | 554.7 MiB | **560.42 ms** | 1,945.2 MiB (`0.95×`) | **0.099 ms** | **0.479 ms** (25.5k items) |
+| `mega_5gb` | 5.0 GiB | 1,386.8 MiB | **1,443.15 ms** | 4,804.4 MiB (`0.94×`) | **0.186 ms** | **0.001 ms** (7 items) |
 
-## 3. Headless 4K (`3840×2160`) PNG Render vs. KLayout 0.30.13
+## 3. Headless 4K (`3840×2160`) PNG Render vs. KLayout 0.30.13 (`CPU, 0% GPU`)
 
-| Layout | RustLayout Cold Wall | RustLayout Warm `.rlay` Wall | GPU Render Pass | KLayout Wall | Cold Speedup | Warm Speedup |
-| --- | --- | --- | --- | --- | --- | --- |
-| `soc_100mb` | **0.112 s** | **0.065 s** | 13.84 ms | 1.981 s | **17.76×** | **30.28×** |
-| `flat_fill_2gb` | **0.814 s** | **0.073 s** | 22.88 ms | 7.355 s | **9.03×** | **101.24×** |
+Both tools render the exact same database-unit window. `RustLayout` runs `--device auto` (selecting its 12T Rayon CPU rasterizer) in two modes: **exact** (same geometry detail as KLayout) and **merged-2px** (merging sub-2-pixel shapes, faster but visually simplified), both from GDS and from a prebuilt `.rlay` cache (KLayout has no `.rlay` cache and always starts from GDS). Parenthesized ratios exclude KLayout's `0.55 s` process startup overhead (but not RustLayout's):
 
-## 4. Retina (`3024×1964`) Interactive GPU Flythrough & Layer-Toggle Latency
+| Layout | KLayout Wall (Load + Draw, 12T) | RustLayout Exact (GDS / `.rlay`) | RustLayout Merged-2px (GDS / `.rlay`) | Exact Speedup (excl. KL startup) | Merged-2px Speedup (excl. KL startup) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `soc_100mb` | `1.422 s` (`0.10 + 0.78 s`) | **0.201 s** / **0.161 s** | **0.117 s** / **0.076 s** | **7.08×** (`4.38×`) / **8.81×** (`5.45×`) | **12.1×** (`7.48×`) / **18.8×** (`11.6×`) |
+| `flat_fill_2gb` | `4.068 s` (`2.22 + 1.28 s`) | **0.856 s** / **0.291 s** | **0.671 s** / **0.080 s** | **4.75×** (`4.09×`) / **14.0×** (`12.1×`) | **6.07×** (`5.23×`) / **50.9×** (`43.9×`) |
+
+## 4. Retina (`3024×1964`) Interactive GPU Flythrough &amp; Layer-Toggle Latency (`Apple M6 Metal GPU`)
 
 Scripted full-die pan + continuous logarithmic zoom down to 100 nm + rapid layer visibility toggling (`--lod-px 2.0`):
 
 | Layout | Frames | P50 Frame | P95 Frame | P99 Frame | Max Frame | Toggle P50 | Peak / Cap VRAM |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `flat_fill_2gb` (2 GiB) | 600 | **2.82 ms** (354 FPS) | **8.37 ms** (119 FPS) | 11.68 ms | **29.18 ms** | **1.53 ms** | 137 / 1,024 MiB |
-| `hier_sram_1gb` (1 GiB) | 600 | **2.50 ms** (400 FPS) | **8.56 ms** (117 FPS) | 11.61 ms | **20.94 ms** | **1.64 ms** | 73 / 1,024 MiB |
-| `curvilinear_500mb` (512 MiB) | 300 | **16.22 ms** (62 FPS) | 66.65 ms | 78.56 ms | 81.25 ms | **0.57 ms** | 892 / 1,024 MiB |
-| `mega_5gb` (5 GiB, 512 MiB cap) | 1,000 | **1.25 ms** (800 FPS) | **1.93 ms** | 2.50 ms | **3.02 ms** | **0.37 ms** | **1.0 / 512 MiB** |
+| `flat_fill_2gb` (2 GiB) | 600 | **3.46 ms** (289 FPS) | **7.94 ms** (126 FPS) | 8.49 ms | **9.93 ms** | **1.43 ms** | 136 / 1,024 MiB |
+| `hier_sram_1gb` (1 GiB) | 600 | **3.68 ms** (272 FPS) | **9.50 ms** (105 FPS) | 13.73 ms | **21.27 ms** | **1.57 ms** | 72 / 1,024 MiB |
+| `curvilinear_500mb` (512 MiB) | 300 | **14.40 ms** (69 FPS) | 67.29 ms | 78.26 ms | 82.60 ms | **0.54 ms** | 883 / 1,024 MiB |
+| `mega_5gb` (5 GiB, 512 MiB cap)¹ | 1,000 | **1.22 ms** (820 FPS) | **2.22 ms** | 2.53 ms | **2.95 ms** | **0.35 ms** | **1.0 / 512 MiB** |
 
-Additionally, a dedicated `64 MiB` hard-cap LRU eviction stress run on `flat_fill_2gb.rlay` (`1920×1080`, 200 frames) held peak VRAM strictly at `64.0 MiB` across `54` clean LRU evictions at `1.80 ms` P50 / `4.41 ms` Max.
+¹ *Scope note:* In `mega_5gb`'s full-die HLOD overview, density merging collapses the hierarchy to `7` draw items (`1.0 MiB` VRAM), so that flythrough demonstrates HLOD responsiveness rather than VRAM eviction pressure.
 
-## 5. Visual Pixel Parity, Format Parity & Real-Time GPU XOR Diff
+## 5. Visual Pixel Parity, Format Parity &amp; Real-Time GPU XOR Diff
 
-- **KLayout Visual Pixel Parity (`benchmarks/verify_phase3_render.py`)**: All 6 canonical fixtures (`01_rects_and_boxes`, `02_polygons_and_keyholes`, `03_paths_all_types`, `04_hierarchy_d4_sref`, `05_aref_transforms`, `06_extreme_100mm_zoom`) pass with **`interior_diff_gt1px = 0`** and **`boundary_1px_iou = 1.00000`** (`06_extreme_100mm_zoom` achieves **`raw_iou = 1.00000`** at `(100_000_000, 100_000_000)` DBU).
-- **Multi-Format Parity (`benchmarks/verify_phase6_formats_and_xor.py`)**: 100% geometric parity across all 11 layouts (7 canonical fixtures + `combined` + `SKY130A`, `IHP SG13G2`, `GF180MCU D`) for CBLOCK-compressed `.oas`, uncompressed `.oas`, and `.gds.gz` (0 visual XOR diff pixels between `.gds` and `.oas` on fixtures `01, 02, 04, 05, 06`).
-- **Real-Time Retina GPU Visual XOR Diff**: `14.95 ms` P50 (**66.9 FPS** at `3024×1964`) on `soc_100mb.gds`, accurately isolating an injected 1-DBU perturbation (`1,710` diff pixels).
+- **KLayout Visual Pixel Parity (`benchmarks/verify_phase3_render.py`)**: All 6 canonical fixtures (`01`–`06`) pass for BOTH GPU and CPU renderers (`12/12` checks) with **`interior_diff_gt1px = 0`** and **`boundary_1px_iou = 1.00000`** (`06_extreme_100mm_zoom` achieves `raw_iou = 1.00000` on GPU at `(100_000_000, 100_000_000)` DBU).
+- **Multi-Format Parity (`benchmarks/verify_phase6_formats_and_xor.py`)**: 100% geometric parity across all 11 layouts (`7` canonical fixtures + `combined` + `SKY130A`, `IHP SG13G2`, `GF180MCU D`) for `.oas` and `.gds.gz`.
+- **Real-Time Retina GPU Visual XOR Diff**: **`9.00 ms` P50 (`111.1 FPS`)** / `19.31 ms` P95 at `3024×1964` on `soc_100mb.gds`, accurately isolating an injected 1-DBU perturbation (`1,430` diff pixels).
 
 ## Reproducing
 
 ```bash
 cargo build --release -p rustlayout-cli -p rustlayout-benchgen
+# Writes a scratch receipt; --sections and --layouts select parts of the campaign
 python3 benchmarks/run_campaign.py
+# Refreshes the receipt behind this page
+python3 benchmarks/run_campaign.py --out docs/benchmarks/receipt.json
 ```
+
+The script finds `klayout` through `$KLAYOUT_BIN`, `PATH` or `~/bin`, and the PDKs through `$RUSTEDA_SKY130_ROOT`, `$RUSTEDA_IHP_ROOT`, `$RUSTEDA_GF180_ROOT`, `$PDK_ROOT` or `~/pdks`. The generated layouts need about 12 GiB in `bench-artifacts/`.

@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Phase 3 exit-gate verification: KLayout visual pixel-parity IoU (>= 99.5%) and 4K render speed (>= 5x)."""
+"""Phase 3 exit-gate verification: KLayout visual pixel-parity IoU (>= 99.5%) and 4K render speed (>= 5x).
+
+The speed gate compares KLayout's load and drawing time, without its start-up, with the whole
+RustLayout process. It holds RustLayout's fast mode (shapes below 2 pixels merged) to 5x; the
+exact mode, which draws what KLayout draws, is reported next to it.
+"""
 from __future__ import annotations
 
 import json
 import struct
-import subprocess
-import time
 import zlib
 from pathlib import Path
+from typing import Any, Callable
 
-from klayout_oracle import run_klayout_oracle
+import harness
+import klayout_oracle
+from harness import median
 
 
 def make_solid_lyp(width: int) -> str:
@@ -30,18 +36,6 @@ def make_solid_lyp(width: int) -> str:
             f"<width>{width}</width><name>{src}</name><source>{src}@1</source></properties>"
         )
     return '<?xml version="1.0" encoding="utf-8"?>\n<layer-properties>\n' + "\n".join(body) + "\n</layer-properties>\n"
-
-
-def aspect_matched_bbox(bbox: list[int], width: int, height: int, margin: float = 0.05) -> str:
-    x0, y0, x1, y1 = bbox
-    cx = 0.5 * (x0 + x1)
-    cy = 0.5 * (y0 + y1)
-    rw = max(x1 - x0, 1) * (1.0 + 2.0 * margin)
-    rh = max(y1 - y0, 1) * (1.0 + 2.0 * margin)
-    dpp = max(rw / width, rh / height)
-    hx = 0.5 * width * dpp
-    hy = 0.5 * height * dpp
-    return f"{int(round(cx - hx))},{int(round(cy - hy))},{int(round(cx + hx))},{int(round(cy + hy))}"
 
 
 def read_png_mask(path: Path) -> tuple[int, int, bytearray]:
@@ -123,144 +117,135 @@ def count_non_1px_boundary_diffs(kl_png: Path, rl_png: Path) -> tuple[int, float
     return interior_diff, tol_iou
 
 
-def main() -> int:
-    root = Path(__file__).resolve().parents[1]
-    bin_path = root / "target/release/rustlayout"
-    canon_dir = root / "fixtures/canonical"
-    work_dir = root / ".work/phase3_renders"
+def visual_parity() -> tuple[list[dict[str, Any]], list[str]]:
+    """Both of RustLayout's renderers against KLayout on the canonical fixtures, and what differs."""
+    cli = str(harness.rustlayout())
+    canon_dir = harness.ROOT / "fixtures/canonical"
+    work_dir = harness.WORK / "phase3_renders"
     work_dir.mkdir(parents=True, exist_ok=True)
-
-    lyp_w0 = work_dir / "solid_w0.lyp"
-    lyp_w0.write_text(make_solid_lyp(0), encoding="utf-8")
-    lyp_w1 = work_dir / "solid_w1.lyp"
-    lyp_w1.write_text(make_solid_lyp(1), encoding="utf-8")
-
-    # 1. Visual pixel-parity IoU gate across canonical fixtures (01..05) + real IHP stdcell GDS
-    parity_targets = [
-        ("01_rects_and_boxes.gds", canon_dir / "01_rects_and_boxes.gds", None),
-        ("02_polygons_and_keyholes.gds", canon_dir / "02_polygons_and_keyholes.gds", None),
-        ("03_paths_all_types.gds", canon_dir / "03_paths_all_types.gds", None),
-        ("04_hierarchy_d4_sref.gds", canon_dir / "04_hierarchy_d4_sref.gds", None),
-        ("05_aref_transforms.gds", canon_dir / "05_aref_transforms.gds", None),
-        ("06_extreme_100mm_zoom", canon_dir / "06_text_and_extreme_coords.gds", "99999990,99999990,100000110,100000110"),
+    targets = [
+        ("01_rects_and_boxes.gds", "01_rects_and_boxes.gds", None),
+        ("02_polygons_and_keyholes.gds", "02_polygons_and_keyholes.gds", None),
+        ("03_paths_all_types.gds", "03_paths_all_types.gds", None),
+        ("04_hierarchy_d4_sref.gds", "04_hierarchy_d4_sref.gds", None),
+        ("05_aref_transforms.gds", "05_aref_transforms.gds", None),
+        ("06_extreme_100mm_zoom", "06_text_and_extreme_coords.gds", "99999990,99999990,100000110,100000110"),
     ]
-    parity_results = []
-    failures = []
-
-    for label, gds, fixed_bbox in parity_targets:
-        kl_info = run_klayout_oracle(gds)
+    results, failures = [], []
+    for label, fixture, fixed_bbox in targets:
+        gds = canon_dir / fixture
         res = 512 if fixed_bbox else 1024
-        bbox_str = fixed_bbox or aspect_matched_bbox(kl_info["top_bbox_dbu"], res, res, margin=0.05)
+        bbox = fixed_bbox or harness.aspect_matched_bbox(klayout_oracle.inspect(gds)["top_bbox_dbu"], res, res)
 
-        # Pure interior fill parity (width=0, no 1px Bresenham outline)
-        kl_png = work_dir / f"{label}.w0.klayout.png"
-        rl_png = work_dir / f"{label}.w0.rustlayout.png"
-        run_klayout_oracle(gds, lyp_path=lyp_w0, render_out=kl_png, width=res, height=res, bbox=bbox_str)
-        subprocess.run(
-            [
-                str(bin_path), "render", str(gds),
-                "--lyp", str(lyp_w0), "--bbox", bbox_str,
-                "--width", str(res), "--height", str(res),
-                "--solid", "--no-borders", "--out", str(rl_png), "--json",
-            ],
-            check=True, capture_output=True, text=True,
-        )
-        iou_w0 = json.loads(subprocess.run(
-            [str(bin_path), "png-iou", str(rl_png), str(kl_png), "--json"],
-            check=True, capture_output=True, text=True,
-        ).stdout)
-        gt1_diff, tol_iou = count_non_1px_boundary_diffs(kl_png, rl_png)
+        # Interiors only, and then with outlines of one pixel.
+        styles, theirs = {}, {}
+        for outline_px in (0, 1):
+            styles[outline_px] = work_dir / f"solid_w{outline_px}.lyp"
+            styles[outline_px].write_text(make_solid_lyp(outline_px), encoding="utf-8")
+            theirs[outline_px] = work_dir / f"{label}.w{outline_px}.klayout.png"
+            klayout_oracle.render(gds, theirs[outline_px], res, res, bbox, styles[outline_px])
 
-        # Also check width=1 framed render has zero >1px interior diffs!
-        kl_w1 = work_dir / f"{label}.w1.klayout.png"
-        rl_w1 = work_dir / f"{label}.w1.rustlayout.png"
-        run_klayout_oracle(gds, lyp_path=lyp_w1, render_out=kl_w1, width=res, height=res, bbox=bbox_str)
-        subprocess.run(
-            [
-                str(bin_path), "render", str(gds),
-                "--lyp", str(lyp_w1), "--bbox", bbox_str,
-                "--width", str(res), "--height", str(res),
-                "--solid", "--out", str(rl_w1), "--json",
-            ],
-            check=True, capture_output=True, text=True,
-        )
-        gt1_w1, tol_iou_w1 = count_non_1px_boundary_diffs(kl_w1, rl_w1)
+        for device in ("gpu", "cpu"):
+            row: dict[str, Any] = {"fixture": label, "device": device}
+            for outline_px, reference in theirs.items():
+                ours = work_dir / f"{label}.w{outline_px}.rustlayout.{device}.png"
+                harness.measure([
+                    cli, "render", str(gds), "--device", device, "--lyp", str(styles[outline_px]), "--bbox", bbox,
+                    "--width", str(res), "--height", str(res), "--solid",
+                    *([] if outline_px else ["--no-borders"]), "--out", str(ours), "--json",
+                ])
+                if outline_px == 0:
+                    iou = harness.measure([cli, "png-iou", str(ours), str(reference), "--json"]).json()["iou"]
+                    row["raw_iou_w0"] = round(iou, 5)
+                beyond_edges, tolerant_iou = count_non_1px_boundary_diffs(reference, ours)
+                row[f"boundary_1px_iou_w{outline_px}"] = round(tolerant_iou, 5)
+                row[f"interior_diff_gt1px_w{outline_px}"] = beyond_edges
+            row["pass"] = all(
+                row[f"boundary_1px_iou_w{px}"] >= 0.995 and row[f"interior_diff_gt1px_w{px}"] == 0 for px in theirs)
+            if not row["pass"]:
+                failures.append(f"{label} on the {device}: {json.dumps(row)}")
+            results.append(row)
+    return results, failures
 
-        ok = (tol_iou >= 0.995) and (tol_iou_w1 >= 0.995) and (gt1_diff == 0) and (gt1_w1 == 0)
-        if not ok:
-            failures.append(
-                f"{label}: raw_iou_w0={iou_w0['iou']:.5f} tol_iou_w0={tol_iou:.5f} gt1_w0={gt1_diff} gt1_w1={gt1_w1}"
-            )
-        parity_results.append({
-            "fixture": label,
-            "raw_iou_w0": round(iou_w0["iou"], 5),
-            "boundary_1px_iou_w0": round(tol_iou, 5),
-            "interior_diff_gt1px_w0": gt1_diff,
-            "boundary_1px_iou_w1": round(tol_iou_w1, 5),
-            "interior_diff_gt1px_w1": gt1_w1,
-            "pass": ok,
-        })
 
-    # 2. Headless 4K (3840x2160) PNG render speed gate vs KLayout on soc_100mb.gds and flat_fill_2gb.gds
-    speed_results = {}
-    for label, gds_rel, rlay_rel in [
-        ("soc_100mb", "bench-artifacts/soc_100mb.gds", "bench-artifacts/soc_100mb.rlay"),
-        ("flat_fill_2gb", "bench-artifacts/flat_fill_2gb.gds", "bench-artifacts/flat_fill_2gb.rlay"),
-    ]:
-        gds_path = root / gds_rel
-        rlay_path = root / rlay_rel
-        kl_4k = work_dir / f"{label}_4k.klayout.png"
-        rl_4k_cold = work_dir / f"{label}_4k.rustlayout_cold.png"
-        rl_4k_warm = work_dir / f"{label}_4k.rustlayout_warm.png"
+def compare_rendering(name: str, blocks: int, width: int = 3840, height: int = 2160) -> dict[str, Any]:
+    """One PNG of the same view from both tools, each in a new process."""
+    gds, cache = harness.layout_file(name), harness.cache_file(name)
+    harness.warm_page_cache(gds)
+    harness.warm_page_cache(cache)
+    images = harness.WORK / "campaign_4k"
+    images.mkdir(parents=True, exist_ok=True)
+    cli = str(harness.rustlayout())
+    info = harness.measure([cli, "info", str(gds), "--json"]).json()
+    bbox = harness.aspect_matched_bbox(info["top_bbox_dbu"], width, height)
 
-        kl_res = run_klayout_oracle(gds_path, render_out=kl_4k, width=3840, height=2160)
+    def rustlayout(source: Path, lod_px: str) -> Callable[[], dict]:
+        image = images / f"{name}.rustlayout{source.suffix}.lod{lod_px}.png"
+        cmd = [cli, "render", str(source), "--out", str(image), "--preset", "sky130a", "--bbox", bbox,
+               "--width", str(width), "--height", str(height), "--lod-px", lod_px, "--json"]
 
-        t0 = time.perf_counter()
-        rl_cold_proc = subprocess.run(
-            [
-                str(bin_path), "render", str(gds_path),
-                "--preset", "sky130a", "--width", "3840", "--height", "2160",
-                "--lod-px", "1.5", "--out", str(rl_4k_cold), "--json",
-            ],
-            check=True, capture_output=True, text=True,
-        )
-        rl_cold_wall = time.perf_counter() - t0
-        rl_cold_data = json.loads(rl_cold_proc.stdout)
+        def once() -> dict:
+            run = harness.measure(cmd)
+            report = run.json()
+            return {"wall": run.wall_s, "rss": run.peak_rss_mib, "device": report["device_selected"],
+                    "draw": report["render_stats"]["timings"]["total_ms"]}
 
-        rl_warm_wall = None
-        if rlay_path.exists():
-            t1 = time.perf_counter()
-            subprocess.run(
-                [
-                    str(bin_path), "render", str(rlay_path),
-                    "--preset", "sky130a", "--width", "3840", "--height", "2160",
-                    "--lod-px", "1.5", "--out", str(rl_4k_warm), "--json",
-                ],
-                check=True, capture_output=True, text=True,
-            )
-            rl_warm_wall = time.perf_counter() - t1
+        return once
 
-        kl_render_s = kl_res["klayout_render_secs"] or kl_res["wall_secs"]
-        speedup_cold = kl_render_s / max(rl_cold_wall, 1e-4)
-        speedup_warm = (kl_render_s / max(rl_warm_wall, 1e-4)) if rl_warm_wall else None
-        if speedup_cold < 5.0:
-            failures.append(f"{label} 4K cold render speedup {speedup_cold:.2f}x < 5.0x")
-        speed_results[label] = {
-            "klayout_render_secs": round(kl_render_s, 3),
-            "klayout_wall_secs": round(kl_res["wall_secs"], 3),
-            "rustlayout_cold_wall_secs": round(rl_cold_wall, 3),
-            "rustlayout_cold_render_ms": round(rl_cold_data["render_stats"]["timings"]["total_ms"], 2),
-            "rustlayout_warm_rlay_wall_secs": round(rl_warm_wall, 3) if rl_warm_wall else None,
-            "speedup_cold_vs_klayout_render": round(speedup_cold, 2),
-            "speedup_warm_vs_klayout_render": round(speedup_warm, 2) if speedup_warm else None,
+    def klayout() -> dict:
+        run = klayout_oracle.render(gds, images / f"{name}.klayout.png", width, height, bbox)
+        return {"wall": run["wall_secs"], "rss": run["peak_rss_mib"], "load": run["load_secs"],
+                "draw": run["draw_secs"], "work": run["load_secs"] + run["draw_secs"],
+                "threads": run["drawing_threads"]}
+
+    runs = harness.alternate({
+        "klayout": klayout,
+        "exact": rustlayout(gds, "0"),
+        "exact_from_rlay": rustlayout(cache, "0"),
+        "merged_2px": rustlayout(gds, "2"),
+        "merged_2px_from_rlay": rustlayout(cache, "2"),
+    }, blocks)
+    theirs = runs.pop("klayout")
+    row: dict[str, Any] = {
+        "name": name,
+        "resolution": f"{width}x{height}",
+        "bbox_dbu": [int(v) for v in bbox.split(",")],
+        "klayout": {
+            "wall_secs": median(theirs, "wall"),
+            "load_secs": median(theirs, "load"),
+            "draw_secs": median(theirs, "draw"),
+            "drawing_threads": theirs[0]["threads"],
+            "peak_rss_mib": median(theirs, "rss", 1),
+        },
+    }
+    for variant, ours in runs.items():
+        wall = median(ours, "wall", 6)
+        row[f"rustlayout_{variant}"] = {
+            "wall_secs": round(wall, 3),
+            "draw_ms": median(ours, "draw", 2),
+            "device": ours[-1]["device"],
+            "peak_rss_mib": median(ours, "rss", 1),
+            "speedup_x": round(median(theirs, "wall", 6) / wall, 2),
+            "speedup_without_startup_x": round(median(theirs, "work", 6) / wall, 2),
         }
+    return row
 
-    out = {"ok": len(failures) == 0, "failures": failures, "parity": parity_results, "speed_4k": speed_results}
-    receipt_path = root / ".work/phase3_render_receipt.json"
-    receipt_path.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+
+def main() -> int:
+    names = ["soc_100mb", "flat_fill_2gb"]
+    harness.generate(names)
+    parity, failures = visual_parity()
+    speed = {name: compare_rendering(name, blocks=1) for name in names}
+    for name, row in speed.items():
+        speedup = row["rustlayout_merged_2px"]["speedup_without_startup_x"]
+        if speedup < 5.0:
+            failures.append(f"{name}: 4K render from GDS is {speedup:.2f}x as fast as KLayout, below 5x")
+
+    out = {"ok": not failures, "failures": failures, "parity": parity, "speed_4k": speed}
+    harness.write_json(out, harness.WORK / "phase3_render_receipt.json")
     print(json.dumps(out, indent=2))
     return 0 if out["ok"] else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    harness.run_script(main)

@@ -645,6 +645,8 @@ fn rf_pcells_klayout_ihp_drc() {
             ("offgrid", "true".to_owned()),
             ("sanityRules", "false".to_owned()),
             ("table_name", "all".to_owned()),
+            // The points already run in parallel, and KLayout's thread pool can lock up.
+            ("threads", "1".to_owned()),
         ] {
             cmd.arg("-rd").arg(format!("{k}={v}"));
         }
