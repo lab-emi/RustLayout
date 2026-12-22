@@ -93,7 +93,8 @@ fn draw_dock(ctx: &egui::Context, state: &mut WorkbenchState) -> String {
         )),
         ..Default::default()
     };
-    let out = ctx.run_ui(input, |ui| draw_em_tab(ui, state));
+    let mut out = ctx.run_ui(input, |ui| draw_em_tab(ui, state));
+    out.textures_delta.clear();
     texts(&out.shapes)
 }
 
@@ -183,9 +184,10 @@ fn em_port_tool_snaps_to_conductor_edges_and_undoes() {
         )),
         ..Default::default()
     };
-    let _ = ctx.run_ui(input, |ui| {
+    let mut out = ctx.run_ui(input, |ui| {
         draw_workbench_ui(ui, &mut state, &mut dock, &mut bridge);
     });
+    out.textures_delta.clear();
     let _ = std::fs::remove_dir_all(dir);
 }
 

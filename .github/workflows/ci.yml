@@ -12,9 +12,23 @@ jobs:
   check-and-test:
     name: Format, Clippy, Unit/Fuzz/GPU Tests & Docs (Linux Headless Lavapipe)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: RustLayout
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          path: RustLayout
+          persist-credentials: false
+
+      - name: Check out the RustRCX crates used by the workspace
+        uses: actions/checkout@v4
+        with:
+          repository: lab-emi/RustRCX
+          ref: 721d6652970908186ca5882a9bb994353588b82c
+          path: RustRCX
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.0
@@ -34,6 +48,8 @@ jobs:
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: RustLayout
 
       - name: Verify rustfmt
         run: cargo fmt --all -- --check
