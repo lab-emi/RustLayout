@@ -13,34 +13,65 @@ Layout inspection, implemented in Rust. Explore GDSII and OASIS, edit layouts an
   <img src="docs/assets/rustlayout-banner.gif" alt="RustLayout workflow for layout inspection" width="1200">
 </picture>
 
-## Scope
+## What it does
+
+RustLayout is a workbench for inspecting and changing mask geometry. Open a layout,
+find a cell or region of interest and review the shapes in context. Edits act on a
+revision so you can relate a rendered view to the geometry that produced it. The
+database uses Hilbert ordering for spatial indexing.
+
+## Try it
+
+This workspace needs RustRCX in the same parent directory. Use a recursive [RustEDA
+checkout](https://github.com/lab-emi/RustEDA) for matching revisions and enter
+`modules/RustLayout`. This command builds the CLI and shows the available inputs
+without installing a PDK.
+
+```console
+$ cargo run --locked --release --bin rustlayout -- edit --help
+```
+
+Read the edit options before opening a design. Begin with a copy and record its
+current revision. Inspect the hierarchy with `info`, choose a small region and
+render it before making a change. This gives you a visual reference for the next
+export.
+
+## Use it with other tools
+
+Exchange GDS with layout editors and downstream geometry tools. Preserve the
+database unit, layer numbers, datatypes and top-cell selection. For automated edits,
+bind the operation to a base revision and reload on conflict. Export the new layout
+for RustDRC and RustLVS before deciding whether to keep it.
+
+## How it is checked
+
+Compare integer coordinates and instance transforms separately from the rendered
+image. Use KLayout to view the same hierarchy and match the viewport and layer
+palette. A pixel comparison can reveal rendering problems even when the underlying
+polygons agree. Geometry differences require a separate diagnosis.
+
+See the [Architecture](docs/architecture.md) for details.
+
+## Results
 
 <!-- facts:RustLayout -->
 The rendering test used 6 fixtures on 2 backends for 12 comparisons with a one-pixel tolerance. The lowest raw intersection over union was 0.75389. Compare the exported integer geometry separately.
 <!-- /facts:RustLayout -->
 
-Check mask geometry separately from image rendering. Rendering tests allow a one-pixel tolerance.
+## Limits
 
-## Quick start
+A similar image can hide a narrow gap, a missing via or the wrong datatype.
+Rendering depends on zoom, antialiasing and backend. Keep the original database and
+check the exported shapes at full precision. Review extraction settings before using
+a parasitic estimate.
 
-Build the command-line tool from a recursive checkout and inspect its
-supported options before selecting a backend or process.
+## Acknowledgements
 
-```sh
-cargo build --locked --release --bin rustlayout
-target/release/rustlayout --help
-```
+KLayout is an external reference for rendering and geometry.
 
-## Documentation
+## Contribute and license
 
-- [Architecture](docs/architecture.md)
-- [Benchmarks](docs/benchmarks.md)
-
-## Acknowledgments
-
-KLayout is an external reference for rendering and geometry. The database uses a Hilbert ordering for spatial indexing.
-
-## License
-
-See the [Apache license](LICENSE), [project notice](NOTICE) and
+For a rendering issue include the layer palette, viewport and actual backend. For a
+geometry issue include a minimal cell and transform. Sign off contributions with
+`git commit -s`. See the [Apache license](LICENSE), [project notice](NOTICE) and
 [third-party notices](THIRD_PARTY_NOTICES.md).

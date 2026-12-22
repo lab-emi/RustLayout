@@ -26,7 +26,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: lab-emi/RustRCX
-          ref: a15547f61ae60494ed9c5dc5dc29a73558794e2b
+          ref: fda82448be565f6fdff050de8ad5d15e425d6b2b
           path: RustRCX
           persist-credentials: false
 
@@ -64,6 +64,13 @@ jobs:
           cache-on-failure: true
           workspaces: RustLayout
 
+      - name: Run the README example without a PDK
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+        run: cargo run --locked --release --bin rustlayout -- edit --help
       - name: Verify rustfmt
         run: cargo fmt --all -- --check
 

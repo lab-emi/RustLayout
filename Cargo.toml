@@ -50,7 +50,7 @@ rustrcx-profile = { path = "../RustRCX/crates/rustrcx-profile" }
 rustrcx-formats = { path = "../RustRCX/crates/rustrcx-formats" }
 rustrcx-gds = { path = "../RustRCX/crates/rustrcx-gds" }
 rustrcx-solver = { path = "../RustRCX/crates/rustrcx-solver" }
-rusteda-compute = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "c984e26d40d5d1454f9704842bc3f93453384760", features = ["metal"] }
+rusteda-compute = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "66f2a72f422b8f8d5ed8f8e33e73bf9a2988b77e", features = ["metal"] }
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 clap = { version = "=4.6.7", features = ["derive", "env"] }
 egui = { version = "=0.37.0", features = ["default_fonts"] }
