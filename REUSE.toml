@@ -1,0 +1,47 @@
+version = 1
+
+# The project fixture writer generates the canonical and malformed layout samples.
+[[annotations]]
+path = [
+    ".gitignore", ".github/workflows/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+    "README.md", "NOTICE", "THIRD_PARTY_NOTICES.md", "crates/**/Cargo.toml", "crates/**/*.rs",
+    "docs/**/*.md", "docs/assets/*.svg", "docs/assets/*.gif", "clippy.toml", "deny.toml",
+    "rustfmt.toml", "docs/mkdocs.yml", "benchmarks/*.py", "docs/benchmarks/receipt.json",
+    "docs/assets/rustlayout-ui-showcase.png", "fixtures/hostile/*.gds", "fixtures/canonical/*.gds",
+    "fixtures/canonical/canonical.lyp", "fixtures/bench_b/*.cdl", "fixtures/bench_b/*.sp",
+    "third-party/epaint_default_fonts/*SHA256SUMS",
+    "crates/rustlayout-edit/tests/fixtures/L_b.gds",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 RustEDA contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "third-party/epaint_default_fonts/OFL.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "2013 Google Inc."
+SPDX-License-Identifier = "OFL-1.1"
+
+[[annotations]]
+path = "third-party/epaint_default_fonts/UFL.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "2011 Canonical Ltd."
+SPDX-License-Identifier = "Ubuntu-font-1.0"
+
+[[annotations]]
+path = "third-party/epaint_default_fonts/Hack-Regular.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "2018 Source Foundry Authors and 2003 Bitstream, Inc."
+SPDX-License-Identifier = "LicenseRef-Hack"
+
+[[annotations]]
+path = "third-party/epaint_default_fonts/emoji-icon-font-mit-license.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "2014 John Slegers"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "third-party/epaint_default_fonts/egui-icons.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "2014 John Slegers and the egui contributors"
+SPDX-License-Identifier = "MIT"

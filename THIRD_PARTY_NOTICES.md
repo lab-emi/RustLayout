@@ -19,6 +19,13 @@ Rebuild it with `rustlayout-benchgen canonical --out-dir DIR`. The [SAR fixtures
 carry individual RustEDA Apache-2.0 notices. KLayout is an external visual
 and geometry reference.
 
+The [layout editor's GDS sample](crates/rustlayout-edit/tests/fixtures/L_b.gds)
+matches `examples/ihp_28ghz_lna_rsi/evolved/L_b.gds` in the
+[RustEMS inventory](https://github.com/lab-emi/RustEMS/blob/275278ac1808eded1a0fd834faf965056ee746e2/third-party/inputs.csv).
+The RustEMS project generator recreates the geometry from the saved
+inductor parameters. Keep both copies out of release bundles pending
+review of the process data used to produce them.
+
 ## GUI fonts
 
 The locked [epaint_default_fonts 0.37.0](https://crates.io/crates/epaint_default_fonts/0.37.0)
